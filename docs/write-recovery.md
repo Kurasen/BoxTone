@@ -1,21 +1,23 @@
-# 写入卡死的兜底：自愈与续写（设计稿，未实施）
+# 写入卡死：兜底与诱因（设计稿，未实施）
 
 > 关联：`write-engine.md` 第 7~18 节（真机记录）、`harmonyos-api-notes.md` 第 4 节（SPP 接口）、
-> `write-duration-gap.md`（时长上限，与本文无关）。
-> 本文只回答一个问题：**用户点「写入」之后，能不能保证他不遇到「卡住 → 重启 → 重写」？**
+> `write-duration-gap.md`（时长上限，与本文无关）、`rating.md`（应用评分，与本文无关）。
+> 本文回答两个问题：**卡死能不能不发生**、**发生了用户能不能拿到结果**。
+>
+> **2026-11-30 定稿**：方案 A 改为「用户点按钮触发 + 点击时才落盘 + 阅后即焚」；
+> 撤回「自动重启」和「重启后自动续写」。依据是 `write-engine.md` 8.6 的产品决定与
+> `AppRestart.ets` 的注释：**不自动重启、不自动开写**。
 
 ---
 
 ## 1. 结论
 
-**「永不卡死」在应用层做不到**，因为卡住的是一条已经发出去、收不回来的 `sppConnect`。
-**「卡死也不至于让用户白忙」可以做到**：卡死只发生在建链阶段，那时耳机一个字节都没被改，
-重启进程后回到确认弹窗是安全的。目标是把「重启 → 重新翻找音效 → 再点一次」压成「重启 → 点一次确认」。
-
-> **不自动开写。** `write-engine.md` 8.6 已按产品决定撤回「重启并继续写入」，
-> `AppRestart.ets` 的注释也写明「绝不自动重启；重启后由用户自己重新写入」。
-> 本文方案 A 只做到「重启后自动回到确认页」，**不替用户按下确认**——
-> 重启期间用户可能已经改主意，自动开写等于替他做决定。
+- **「永不卡死」在应用层做不到**：卡住的是一条已经发出去、收不回来的 `sppConnect`。
+- **「卡死不至于让用户白忙」可以做到**：卡死只发生在建链阶段，那时耳机一个字节都没被改，
+  重启进程后回到确认弹窗是安全的。目标是把「重启 → 重新翻找音效 → 再点一次」压成「重启 → 点一次」。
+- **真正的收益不在这里**。第 7 节的两处代码诱因（挂起期间叠发请求、`applyOnly` 时序）
+  才是把「可恢复」推成「必须重启」的那一步；第 8 节第一批的 A1（冷却时间戳落盘）能单独堵掉一条现网路径。
+  自愈只是最后一道兜底。
 
 ---
 
@@ -25,13 +27,13 @@
 
 | 形态 | 特征 | 恢复手段 | 出处 |
 |:--|:--|:--|:--|
-| 本机秒拒 | 10ms 内 `2900099`，`SOCKET_LEDGER open=[] pending=0` | 重启应用（多次验证）；关开蓝牙未验证 | 8、8.5 节 |
+| 本机秒拒 | 10ms 内 `2900099`，`SOCKET_LEDGER open=[] pending=0` | 重启应用（多次验证） | 8、8.5 节 |
 | 请求挂起 | 3~4 秒无回调，迟到失败或永不返回 | 重启应用 / 关开蓝牙（均验证过） | 8.4、10 节 |
 
-没有任何一例是「传了一半坏掉」。传输中的失败（`109017` 合盖、擦写停住）属于另一类问题，
+没有任何一例是「传了一半坏掉」。传输中的失败（`109017` 合盖、擦写停住）属于另一类，
 已由 2.8 秒上限和 15.1 的入盒检查规避。
 
-**这个区分是整个方案的前提**：卡死时目标槽位尚未预选、数据尚未下发，续写等于重新做一次干净的写入。
+**这是所有方案的前提**：卡死时目标槽位尚未预选、数据尚未下发，所以「重启后重来一次」是幂等的。
 
 ---
 
@@ -43,35 +45,47 @@
 |:--|:--|:--|
 | `sppConnect(deviceId, options, cb)` | 10 | 唯一建链入口，**无 abort / cancel** |
 | `sppCloseClientSocket(id)` | 10 | 只能关已拿到的 id，拿不到 id 就无从关 |
-| `isConnected(id)` | 22 | 只能查已有 id |
+| `isConnected(id)` | 22 | 只能查已有 id，半死链路照样返回 true |
 | `sppWrite` / `sppWriteAsync` | 10 / 18 | — |
 | `getMaxTransmitDataSize(id)` | 22 | — |
 
-没有连接状态订阅、没有取消请求。「挂起的请求收不回来，进程退出时才由系统回收」是接口层面的死结。
+没有连接状态订阅，没有取消请求。挂起的请求只能等进程退出时由系统回收。
 
-叠加两个事实：
+两条叠加因素：
 
 1. 每次写入都必须新建连接——写完闪存耳机自己重启音频，45 秒热会话池必然失效（`WriteEngine.releaseSession`）；
 2. 断开音频后的第一枪几乎必被耳机拒（47 次里 46 次，9.2 节），而这一枪正是最可能挂起的那一枪。
 
 **只要还需要新连接，就还有卡死的可能。** 概率能压低，压不到零。
 
+补充一条边界（已核对本地 SDK）：手机端**不能用子进程隔离**蓝牙通道。`childProcessManager`
+原文是 *"can be properly called on PCs/2-in-1 devices and tablets…otherwise error code 16000061"*。
+所以「卡死只杀子进程」这条路在手机端不存在。
+
 ---
 
-## 4. 方案 A：卡死自愈（推荐；默认恢复到确认页，不自动开写）
+## 4. 方案 A：卡死自愈（用户触发 + 阅后即焚）
 
 ```
-点写入
- └─ 落盘 WriteJournal（含剩余沉降/冷却）
-    └─ 建链
-       ├─ 成功 → 正常写入 → 清记录
-       └─ 判 WEDGED（且未自动恢复过）
-          ├─ 界面切「正在恢复蓝牙连接」→ flush 日志 → restartApp
-          └─ 冷启动 → 读记录 → 恢复时间线 → 回到确认弹窗，等用户点
+写入失败，判 WEDGED
+ └─ 弹窗沿用现有 FAILED 分支，按钮就是那个「重启应用」
+     └─ 用户点下那一刻：
+          ├─ 落盘 WriteJournal（此刻 entry 还在 WriteTask.lastRun 的闭包里）
+          ├─ LogService.flush()
+          └─ restartApp
+               └─ 重启失败 → 立刻删记录，退回失败弹窗
+ └─ 冷启动（挂载点见 4.4）
+     └─ 读到记录 → 立刻删除（阅后即焚）→ 注入时间线 → 恢复到该音效的确认弹窗
+          └─ 用户点「开始写入」，和平时完全一样
 ```
 
-**不自动开写**，这是 8.6 的产品决定，不要再翻案：用户点一次确认，代价是一次点击，
-换来的是不替用户做决定（重启期间他可能已经改主意），以及审核上不像闪退自愈。
+三条边界，都不越过 8.6：
+
+| 不做 | 原因 |
+|:--|:--|
+| 不自动重启 | 用户没点任何东西、窗口自己消失又出现，那才是像闪退的形态；点「重启应用」时窗口同样会消失，但那是用户预期内的，和现网「重启应用」按钮是同一件事 |
+| 不自动开写 | 重启期间用户可能已经改主意，替他按下确认是越界 |
+| 不在建链前就落盘 | 早期设计要维护 `attempts`、每次阶段更新，容易被后续落盘把计数冲掉；现在只在点击时写一次，见 4.2 |
 
 ### 4.1 记录格式
 
@@ -80,100 +94,145 @@ export interface WriteJournal {
   v: number;                 // 结构版本，读不懂就丢弃
   address: string;           // 目标耳机
   kind: string;              // tone / restore / builtin
-  toneId: number;            // 目标槽位
+  /**
+   * 音效 id（ToneEntry.id，形如 t1732...）。
+   * 不能用槽位号代替：自定义音效槽位恒为 100（MbbSpec.TONE_CUSTOM_ID），存下来指不回是哪一个；
+   * CaseWriteService.write 要的是 ToneEntry，而 ToneEntry 只能按 id 从 ToneRepositoryService 检索。
+   */
+  entryId: string;
   builtinId: number;         // kind=builtin 时有效
   name: string;              // 弹窗标题
-  settleLeftMs: number;      // 重启后还要等的沉降（关键，见 4.3）
-  cooldownLeftMs: number;
-  attempts: number;          // 已自动恢复次数，>=1 不再自动
-  startedAt: number;
+  createdAt: number;         // 过期判断用
 }
 ```
 
-存放：`preferences`（项目已在用），键 `write/journal`。写入时机：**建链之前**、以及每次进入新阶段时更新。
+**记录里不存沉降/冷却。** 时间线由 `DeviceTimeline` 自己持久化（4.6 与第 8 节 A1），
+一处真相，避免两份时间戳对不上。手动重启（不走恢复流程）也靠它保住冷却。
 
-### 4.2 触发条件
+### 4.2 落盘时机：只在点击那一刻
 
-自动恢复必须同时满足：
+| 时机 | 写不写 | 原因 |
+|:--|:--|:--|
+| 建链前 / 各阶段变化 | **不写** | 早期设计。写放大，且要靠 `attempts` 防循环，极易被后续落盘覆盖 |
+| 用户点「重启应用」 | **写一次** | 此刻 `entry` 在 `WriteTask.lastRun` 的闭包里、时间线在 `DeviceTimeline` 里，是唯一可靠的信息源 |
+| `restartApp` 抛错 | **立即删** | 用户并没有重启，记录不该活到下次冷启动，否则他一开机就莫名看到一个确认框 |
+| 冷启动读到 | **读完即删** | 阅后即焚，见 4.5 |
+
+因为是「一次写、一次读、读完即删」，`attempts` 字段没有必要：一条记录只可能被消费一次，
+不存在「重启 → 又卡 → 再重启」的自动循环（第二次要不要重启，仍然由用户点）。
+
+### 4.3 触发条件
+
+「重启应用」按钮显示的同时要求（按钮本身已存在，这里定义的是**恢复记录要不要写**）：
 
 | 条件 | 理由 |
 |:--|:--|
 | 失败归类为 `WEDGED` | `STALLED` 常能自愈，先给重试（18 节） |
-| `attempts === 0` | 防止「重启 → 又卡 → 再重启」的循环 |
-| 应用在前台、Ability 在栈顶 | `restartApp` 硬约束 |
-| 记录已成功落盘 | 否则重启后重建不出那个确认弹窗 |
+| 有可重建的动作 | `kind=tone` 时 `entryId` 必须非空，否则记录也重建不出来 |
 | 隐私已同意、蓝牙权限在 | 否则冷启动进不了业务 |
 
-`STALLED` 保持现状（弹窗给重试），连续两次 `STALLED` 升格为一次 `WEDGED` 处理。
+**用户点下按钮那一刻**再校验 `restartApp` 的前置：前台、Ability 在栈顶（否则 `16000053`）、
+距上次调用 > 3 秒（否则 `16000064`）。任一不满足就当场降级成提示，不要进入「正在重启」态。
 
-### 4.3 三个必须处理的细节
+`STALLED` 保持现状（弹窗给重试）。「连续两次 `STALLED` 升格为 `WEDGED`」目前**只是提议，
+现网没有实现**（`LinkConnector.stalled` 只置 `wedgedSince`，只有再出现秒拒才转 `WEDGED`），
+要做得单独改，不要假设它已经存在。
 
-**(1) 记录里必须存剩余沉降/冷却。**
-`DeviceTimeline` 是纯内存的，重启后 `settleUntil` / `cooldownUntil` 全部归零。
-若直接续写，第一枪会立刻撞在耳机擦写期——这正是 19:05 那次卡死的成因（13.8 秒就建链）。
-冷启动后必须 `settleUntil = now + max(0, settleLeftMs - 已过时间)`，否则会变成死循环。
+### 4.4 冷启动挂载点
 
-**(2) 不能复用 `WriteTask.lastRun`。**
-它是闭包，进程一死就没了。续写动作要从记录反序列化重建：
-`kind + toneId + name` → 重新走 `CaseWriteService.write` / `restoreDefault` / `selectBuiltIn`。
+**不能挂 `AppBootstrap.init`**：`BluetoothService.init` 只 `registerListeners()`，不触发首轮
+`refresh()`（源码 95~108 行），此时 `getSnapshot().enabled === false`、`devices` 为空，会立刻以 2001 收场。
 
-**(3) `restartApp` 的约束（本地 SDK 已核对）。**
-仅主线程；Ability 必须在栈顶（否则 `16000053`）；3 秒内重复调用报 `16000064`；
-**不触发 onDestroy**，所以必须先 `LogService.flush()` 再写记录再调。
+**也不能直接挂 `EntryAbility.onForeground`**：那里的 `refresh()` 有两个前提——
+`PrivacyConsentService.isCleared()` 为真才调，且是 **fire-and-forget（没有 await）**，没有回调可挂；
+冷启动时 `loadContent` 与 `launchVeil` 遮罩也没结束，此时弹确认框会和启动页叠在一起。
 
-**(4) 冷启动不能挂在 `AppBootstrap.init` 里续写。**
-`BluetoothService.init` 只 `registerListeners()`，**不触发首轮 `refresh()`**（源码 95~108 行）；
-真正的快照来自 `EntryAbility.onForeground` 里那次异步 `refresh()`。
-在 `AppBootstrap.init` 直接续写时 `getSnapshot().enabled === false`、`devices` 为空，
-会立刻以 2001 `BLUETOOTH_OFF` 收场。续写必须挂在首轮 `await BluetoothService.refresh()`
-完成之后（`onForeground` 的回调里），并先确认目标耳机仍在快照里。
+挂点放在 `pages/Index.ets`，四个条件依次满足后执行：
 
-**(5) 自动重启的审核风险。**
-`restartApp` 会让窗口消失、重走启动页与衔接遮罩，在审核眼里很像闪退。
-8.6 节当初撤回「重启并继续写入」也是这个原因。折中：重启后**只恢复到确认弹窗、不自动开写**，
-用户多点一次确认；文案明确写「正在重置蓝牙连接，应用将短暂重启（约 3 秒）」。
+1. 首帧已出（`aboutToAppear` 之后的首个 `onPageShow`，或启动遮罩结束）；
+2. `PrivacyConsentService.isCleared()` 为真；
+3. `await BluetoothService.refresh()` 已返回（Index 自己 await 一次，不依赖 onForeground 那次）；
+4. 目标耳机在快照里，且 `CaseWriteService.check()` 通过。
 
-### 4.4 降级路径
+**这个入口要做成幂等的，并且从两处都能触发。** `Index.onPageShow` 里现在是：
 
-| 情况 | 处置 |
-|:--|:--|
-| 记录落盘失败 | 不自动重启，直接走现在的弹窗 |
-| `restartApp` 抛错 | 立刻退出「正在恢复」态，回到失败弹窗（带「重启应用」按钮） |
-| 续写再次判 `WEDGED` | `attempts=1`，不再自动；弹窗里保留手动重启 |
-| 冷启动时记录已过期（>180 秒） | 丢弃记录，不打扰用户 |
-| 冷启动时耳机不在（未配对/未连接） | 丢弃记录，走正常失败提示 |
+```ts
+if (PrivacyConsentService.isCleared()) { ... }
+PrivacyConsentService.settle().then((ready: boolean) => { ... });   // 异步放行
+```
 
-### 4.5 界面
+`settle()` 放行后**不会再触发一次 `onPageShow`**，所以只挂在 `onPageShow` 里会漏掉「首次启动由系统
+隐私弹窗放行」的情况——那恰好是最常见的一次冷启动。让 `maybeRestore()` 自己带
+`restoring/running` 标志，`onPageShow` 与 `settle().then` 两处都调，重复调用直接返回。
+弹出时机还要等在 `launchVeil` 淡出之后，否则确认框会被启动遮罩盖住再突然露出来。
 
-沿用 `WritePanel` 新增一个阶段 `recovering`：
+任一条不满足 → **静默丢弃**（记录已在读取时删掉），不要刚打开应用就弹失败框。
 
-- 文案：「蓝牙连接出了点问题，正在自动恢复（约 3 秒）」
-- 无按钮（不可取消），遮罩不变
-- 恢复失败立刻切回现有 `FAILED` 分支，不新增文案分支
+### 4.5 阅后即焚
 
-冷启动续写时弹窗标题直接取记录里的 `name`，阶段从「冷却中，约 N 秒」或「连接耳机」开始。
+读取与删除是同一步：`take()` 读出内容后立刻清除键，之后无论成功失败都不再存在。三个好处：
 
-### 4.6 改动清单
+- 不需要在「用户点取消 / 点关闭」时补删记录——那时记录早就没了；
+- TTL 内重复冷启动不会把弹窗反复拉出来；
+- 不需要 `attempts` 计数。
+
+唯一要补删的是 4.2 表里那条：**`restartApp` 抛错时立刻删**。
+
+### 4.6 时间线注入（含设备页同步）
+
+记录只负责「写哪条音效」，冷却由持久化的时间线负责。注入时两条都要做：
+
+```ts
+timeline.settleUntil   = clamp(persisted.settleUntil,   now, WriteSpec.postFlashGapMs());
+timeline.cooldownUntil = clamp(persisted.cooldownUntil, now, MbbSpec.LINK_COOLDOWN_MS);
+BluetoothService.markCaseSettling(address, timeline.settleLeft());   // 少了这句设备页会显示「已连接」
+```
+
+- **存绝对时间戳，不存剩余毫秒**。存剩余量就必须再存采样时刻，拿写入开始时间去扣会把等待和建链
+  耗掉的十几秒重复扣一遍，重启后提前放行、正好撞上擦写期（19:05 那次的形态）。
+- `clamp(until, now, cap)` = `until <= now ? 0 : Math.min(until, now + cap)`。上限用来防系统时间被回拨。
+- `markCaseSettling` 不能漏：设备页的「保存中」是它自己的定时器，只注入 `DeviceTimeline` 不告诉它，
+  设备页会显示「已连接」而弹窗还在倒计时——就是 13.1 刚修掉的那个不一致。
+
+### 4.7 界面
+
+**不要新增按钮，升级现有的那个。** `WritePanel.actions()` 的 `WEDGED` 分支已经有「关闭」+
+「重启应用」（`lib.restartApp`，primary）。直接把它从「只调 `AppRestart.restart`」改成
+「落盘 journal → flush → restart」，否则弹窗上会出现两个重启按钮。
+
+`WritePanel` 新增阶段 `restarting`（点了按钮之后的 3 秒）：
+
+- 文案：「正在重置蓝牙连接，应用将短暂重启（约 3 秒）」
+- 无按钮、不可取消，遮罩不变
+- `restartApp` 抛错立刻切回 `FAILED`，不新增文案分支
+
+冷启动恢复出的弹窗：标题取记录里的 `name`，阶段从「等待耳机完成上一次写入（约 N 秒）」或
+「连接耳机」开始，按钮仍是「开始写入」——和用户平时点的那一下完全一样。
+
+### 4.8 改动清单
 
 | 文件 | 改动 |
 |:--|:--|
-| `services/write/WriteJournal.ets` | 新增：读写、过期判断、`settleLeftMs` 折算 |
-| `services/write/WriteSpec.ets` | 新增 `JOURNAL_TTL_MS`、`AUTO_RECOVER_MAX` |
-| `services/write/WriteEngine.ets` | 建链前落记录；判 `WEDGED` 时上抛可恢复标记 |
-| `services/CaseWriteService.ets` | 从记录重建动作（`resumeFromJournal`） |
-| `services/write/WriteTask.ets` | 新增 `recover()`：进入 `recovering` 态并调 `AppRestart` |
-| `services/write/DeviceTimeline.ets` | 支持注入初始剩余时间 |
-| `services/AppBootstrap.ets` | 冷启动检测记录并触发续写 |
-| `components/WritePanel.ets` | 新增 `recovering` 阶段渲染 |
+| `services/write/WriteJournal.ets` | 新增：一次写、`take()` 阅后即焚、过期判断 |
+| `services/write/WriteSpec.ets` | 新增 `JOURNAL_TTL_MS`（建议 180 秒） |
+| `services/write/DeviceTimeline.ets` | `settleUntil` / `cooldownUntil` 变化时落盘；支持注入 |
+| `services/write/WriteTask.ets` | 新增 `restart()`：落盘 → flush → `AppRestart`；失败则删记录 |
+| `services/CaseWriteService.ets` | 按 `entryId` 取回 `ToneEntry`，重建动作 |
+| `pages/Index.ets` | 4.4 的四条件挂载点，恢复弹窗 |
+| `components/WritePanel.ets` | 复用现有「重启应用」按钮（**不新增**）+ `restarting` 阶段 |
 | `common/i18n/StringsZh/En.ets` | 3 条文案 |
 
-### 4.7 验收
+`WriteEngine.ets` **不需要为 journal 做任何改动**——落盘挪到点击之后，引擎不再参与。
 
-1. 人为制造卡死（写入中反复切后台）→ 应自动重启并回到同一条音效的确认弹窗，**不自动开写**。
-2. 自动恢复后再卡死一次 → 不再自动，弹窗给「重启应用」。
-3. 写入前把应用划掉再打开 → 记录过期，不弹任何东西。
-4. 记录存在但耳机已收进盒子合盖 → 恢复出来的弹窗在点确认时走「连不上耳机」提示，不卡 40 秒。
-5. 冷启动恢复时观察 `FLASH_SETTLE wait=` 是否≈记录里的剩余值。
+### 4.9 验收
+
+1. 制造卡死 → 弹窗出现「重启应用」，点下后 3 秒内重启，回来停在同一条音效的确认弹窗（不自动开写）。
+2. 在恢复出的弹窗点「关闭」→ 杀进程重进，不应再弹出（阅后即焚）。
+3. 点「重启应用」时强制让 `restartApp` 失败 → 记录被删，退回失败弹窗，重进应用不再弹。
+4. 写入前把应用划掉再打开 → 记录过期，静默。
+5. 记录存在但耳机不在快照里 / `entryId` 已从音效库删除 → 静默丢弃，打开应用不弹任何框。
+6. 恢复后观察 `FLASH_SETTLE wait=` 是否等于持久化时间线里 `settleUntil` 的剩余量，且设备页同步显示「保存中」。
+7. 只用现网「重启应用」按钮手动重启（不走恢复流程）→ 冷却仍保住：重启后第一次写入前应看到 `FLASH_SETTLE wait≈剩余秒数`。
 
 ---
 
@@ -183,17 +242,26 @@ export interface WriteJournal {
 
 | 项 | 现状 | 结论 | 依据 |
 |:--|:--|:--|:--|
-| 首枪超时 | `CONNECT_POST_RELEASE_MS=3000` | **不动** | 28 次首枪 `-1` 耗时 0.5~2.1 秒（9 节）。压到 800ms 会把正常响应当成「无回调超时」，`hungOpen` 被置真，正常重连被推进挂起等待——等于自己制造假卡死 |
-| 建链预算 | 40 轮 × 2 通道 / 总预算 15 秒 | **不动** | `LinkConnector.ets:257` 的注释记录了「第 6 次请求才开门」的真机样本；砍到 4 枪会把这个样本拦在门外 |
+| 首枪超时 | `CONNECT_POST_RELEASE_MS=3000` | **不动** | 28 次首枪 `-1` 耗时 0.5~2.1 秒（9 节）。压到 800ms 会把正常响应当成「无回调超时」，`hungOpen` 被置真、正常重连被推进挂起等待——自己制造假卡死 |
+| 建链预算 | 40 轮 × 2 通道 / 总预算 15 秒 | **不动** | `LinkConnector.ets:257` 注释记录了「第 6 次请求才开门」的真机样本，砍到 4 枪会把它拦在门外 |
 | 失败后继续塞请求 | `round` 循环里仍会重发 | 按 7.1 的退避规格改 | 8.4 节 |
-| 后台写入 | 长时任务下仍有 2/7 秒拒 | 建链前检测前后台，不在前台就不发起连接 | 8.5 节表 |
+| 后台写入 | 长时任务下仍有 2/7 秒拒 | 在 `LinkConnector` **每次发 `SppChannel.connect` 之前**检测前后台，不在前台就等待 | 8.5 节表 |
 
-后台让路的三条约束（容易漏）：
+**检测点必须放在每一枪之前，不能只放 `open()` 入口。**
+`open()` 是先 `waitDeviceReady`（最多 25 秒沉降/冷却）再进建链循环的——只在入口查一次，
+「沉降倒计时最后一刻切后台」就漏了：那正是最接近建链、最容易被秒拒的时刻。
+等待用 500ms 分片循环，每片查一次取消，上限 90 秒；回到前台自动继续。
+
+后台让路的三条约束：
 
 1. 已发出的 `sppConnect` 撤不回来——让路只在**发请求之前**有效，用户在连接途中切后台，那一枪照样挂在栈里；
-2. 系统可能在后台直接 suspend JS 线程，检测代码根本不会执行，只能在回到前台时补判；
-3. 必须有出口：建议 90 秒仍回不到前台就判失败收尾，否则 `WriteGuard` 长时任务一直占着
-   （耗电、可能被判滥用），弹窗也一直停在「运行中」。
+2. 系统可能直接在后台 suspend JS 线程，检测代码不会执行，只能在回到前台时补判；
+3. 必须有出口：建议 90 秒仍回不到前台就判失败收尾，否则 `WriteGuard` 长时任务一直占着，
+   弹窗也一直停在「运行中」。
+
+**不要照搬「把长时任务延后到建链前再申请」**：`WriteGuard.startContinuous()` 第一行就是
+`if (!foreground) return`——只有前台能申请。延后到建链前，用户此时切了后台就申请不到，
+等于在最需要保护的时刻裸奔。要做也只能拆「串行锁」和「长时任务」，让锁照旧先拿。
 
 ---
 
@@ -207,48 +275,33 @@ hdc shell hilog > bt_raw.log
 grep -iE "Bluetooth|RFCOMM|L2CAP|SPP|2900099" bt_raw.log
 ```
 
-（hilog 的过滤参数随版本有差异，以本机 `hilog -h` 为准；如果设备上抓不全，用
-DevEco 的「日志」面板按进程 ID 过滤再手动触发一次。）
+（hilog 过滤参数随版本有差异，以本机 `hilog -h` 为准；抓不全时用 DevEco「日志」面板按进程过滤。）
 
 判读方向：
 
-| 栈侧现象 | 含义 | 应用层对策 |
+| 栈侧现象 | 含义 | 对策 |
 |:--|:--|:--|
 | `RFCOMM_CreateConnection` 返回 busy / 已有会话 | 上一个 RFCOMM 会话未释放 | 关 socket 后等 ACL 真正断开再建链 |
-| 请求根本没到栈（无对应日志） | 卡在 IPC / 应用侧 | 缩小超时、减少并发请求 |
-| ACL 层反复 `disconnect` 未完成 | 音频断开与建链互相踩 | 建链前等 A2DP 稳定 DISCONNECTED 500ms |
+| 请求根本没到栈（无对应日志） | 卡在 IPC / 应用侧 | 收窄并发请求（7.1） |
+| ACL 层反复 `disconnect` 未完成 | 音频断开与建链互相踩 | 等 A2DP **和 HFP** 都稳定断开（7.3） |
 
 若确认是「上一个会话未释放」，值得做一次 A/B：**不主动 `sppCloseClientSocket`，让耳机侧超时收掉**。
 风险是 id 泄漏与后续 `sppConnect` 拿到旧状态，需真机验证。
 
 ---
 
-## 7. 代码级诱因（2026-11-30 复核，与第 4 节独立、应优先于第 4 节实施）
+## 7. 代码级诱因（优先级高于第 4 节）
 
-第 2 节只说「卡在 `sppConnect`」，没回答**是哪一步把可恢复的挂起推成不可逆的 WEDGED**。
-逐行复核后有两处，都能改，且都不依赖自愈方案。
+第 2 节只说「卡在 `sppConnect`」，没回答**是哪一步把可恢复的挂起推成不可逆的 WEDGED**。有两处。
 
-### 7.1 挂起期间仍可发新连接（高危，唯一被日志反复印证的升级路径）
+### 7.1 挂起期间仍可发新连接（高危）
 
 `SppChannel.connect` 入口不检查 `hungOpen`；`LinkConnector.waitHungConnect` 的闸门只在**同一轮**
-`open()` 内生效。用户点「重试」走的是新的 `open()`，第一枪会直接发出去，而栈里那条挂起请求还在。
+`open()` 内生效。用户点「重试」走的是新的 `open()`，第一枪直接发出去，而栈里那条还挂着。
 
-对应 8.4 节原文：「第一枪 3 秒无回调，随即发下一条，之后每条 150ms 左右被本机拒绝，直到重启应用」。
+对应 8.4 原文：「第一枪 3 秒无回调，随即发下一条，之后每条 150ms 左右被本机拒绝，直到重启应用」。
 
-改法（四处缺一不可）：
-
-1. 闸门放进 `SppChannel.connect` 入口，**避免任何入口绕过**——绕过它的入口不止一个
-   （用户重试、回滚 `rollback`、命令类 `userCommand`），放最底层才不会漏。
-2. 判断用 `hungOpen`，**不要用 `pendingTimeouts`**：后者是累加计数，一条陈年挂起会让之后所有
-   正常失败都背上它（11-26 20:23 的教训）。
-3. **闸门是「每次尝试级退避」，不是进程级永久封锁。** 这一条是本文最容易写错的地方：
-   - 有请求在飞时，新请求先 `awaitLate` 等它，不许并发；
-   - 它一回来（成功或失败都算）立刻放开，照常重试；
-   - 等满 `HUNG_CONNECT_WAIT_MS` 仍无回调 → 本次判 STALLED，
-     **但下一次用户操作允许一枪不带闸门的探测**。
-4. 那一枪若仍是 10ms 秒拒 → 判 WEDGED 收口。
-
-第 3 条的反例（不要写成永久封锁的依据）：
+**但不是永久封锁。** 反例（这两条必须留在实现里）：
 
 ```
 17 节样本 1：
@@ -260,10 +313,59 @@ DevEco 的「日志」面板按进程 ID 过滤再手动触发一次。）
 20:13:53.861  CONNECTED，本条写入成功
 ```
 
-`hungOpen` 在这两次里都没有被清掉，但新连接成功了。写成「只要 `hungOpen` 就绝不发请求」，
-会把这两次真实成功判成失败——从「卡死后能自愈」变成「永远连不上」，方向正好相反。
+`hungOpen` 在这两次里都没被清掉，新连接却成功了。写成「只要 `hungOpen` 就绝不发请求」，
+会把这两次真实成功判成失败——从「能自愈」变成「永远连不上」。
 
-### 7.2 `applyOnly` 的 finally 时序（真 bug，影响擦写期）
+**状态机（`SppChannel` 内的静态 gate）：**
+
+| 字段 | 含义 |
+|:--|:--|
+| `inFlightSeq` | 正在飞的请求序号；0 表示没有 |
+| `hungOpen` | 最近一条请求超时且尚未回调 |
+| `probeArmed` | 已等满窗口，**本轮 `open()` 内**允许放行，直到再次超时或被秒拒 |
+| `hungSecure` | 挂起那条用的通道（迟到成功时沿用） |
+
+```ts
+connect():
+  if (inFlightSeq !== 0)        → 拒绝 GATE_BUSY
+  if (hungOpen && !probeArmed)  → 拒绝 GATE_HUNG
+  seq = ++requestSeq; inFlightSeq = seq
+  超时  → inFlightSeq = 0（仅当 == seq）; hungOpen = true; hungSeq = seq;
+          probeArmed = false（关闸，等下一轮再开）; hungSecure = secure
+  正常回调 → inFlightSeq = 0（仅当 == seq）
+          if (code 是 10ms 级 2900099) probeArmed = false   // 栈在拒一切，立刻关闸
+          否则保持 probeArmed 不变                          // 耳机在正常回话，允许同轮后续枪次
+  迟到回调 → if (seq === hungSeq) hungOpen = false          // 成功失败都算，闸门重新可用
+```
+
+**`probeArmed` 必须是「一轮」而不是「一枪」**——这是最容易写错的地方，写错了会把 17 节那种
+自愈路径直接拦死：
+
+- 断开音频后的第一枪 46/47 次都会被耳机拒（`-1`，耗时 0.5~2.1 秒）。如果 `probeArmed` 只放一枪，
+  这枪消费掉之后 `hungOpen` 仍是 true（那条挂起请求没回来，`seq !== hungSeq`），第二枪立刻撞
+  `GATE_HUNG` 被拦——而 23:44:00 那次能连上的恰恰是第二枪。
+- 所以判据不是「放过一枪」，而是**「这一枪有没有被判明是栈在拒」**：正常-`1` 说明栈在回话，继续放；
+  10ms 级秒拒说明栈在拒一切（8.4 的形态），立刻关闸。这里的阈值复用 `WriteSpec.FAST_REJECT_MS`。
+- `inFlightSeq` 必须绑定序号。不绑定的话，一条陈年挂起请求的迟到回调会把**正在飞的下一条**的
+  `inFlight` 误清掉，闸门等于不存在。
+
+**谁把 `probeArmed` 置真**：`LinkConnector` 在 `waitHungConnect` 等满 `HUNG_CONNECT_WAIT_MS`
+仍无回调时，调一次 `SppChannel.armProbe()` 再抛 `STALLED`——也就是「这一轮我认输了，
+下一次用户操作可以试一枪」。用户重试时 `open()` 一进来就是 `probeArmed = true`，
+按上面的规则跑完这一轮；中途再次超时或吃到秒拒都会关闸。
+
+**两处必须补的细节：**
+
+1. **取消要能唤醒。** `awaitLate(timeoutMs)` 没有取消参数，用户点「取消」会卡满 10 秒才响应。
+   复用 `waitHungConnect` 已有的 500ms 分片等待（每片 `throwIfCancelled`），或给 `awaitLate`
+   加 `cancelled: () => boolean`。
+2. **通道要对上。** 迟到成功那条串口用的是**当时那次请求**的 `secure`，不是这次的；
+   `listen(id, secure)` 必须传 `hungSecure`，否则日志和 `SppChannel.secure` 都对不上。
+
+闸门放 `SppChannel.connect` 入口而不是 `LinkConnector`：绕过它的入口不止一个（用户重试、
+回滚 `rollback`、命令类 `userCommand`），放最底层才不会漏。
+
+### 7.2 `applyOnly` 的 finally 时序（真 bug）
 
 ```ts
 } catch (error) {
@@ -274,34 +376,74 @@ DevEco 的「日志」面板按进程 ID 过滤再手动触发一次。）
 
 `return await` 会让 `applyOnly` 连同它的 finally 在外层 finally 之前跑完，于是：
 
-- 外层 `session.endUpload(flashed)` 尚未执行 → `timeline.settleLeft() === 0`；
-- `applyOnly` 里的 `openSession` → `waitDeviceReady` 看到沉降为 0，**不等**就建链，
-  而此刻耳机正在擦闪存；
-- `applyOnly` 的 finally 调 `releaseSession`，`settleLeft()` 仍为 0 → 这条会话被塞进热池；
-  `resetForReuse()` 只做 `setQuiet(false) + clearQueue`，**不停保活定时器**，后续保活包会继续打到擦写中的耳机；
+- 外层 `session.endUpload(flashed)` 尚未执行 → `timeline.settleUntil === 0`；
+- `applyOnly` 里的 `openSession` → `waitDeviceReady` 看到沉降为 0，**不等**就建链，而此刻耳机正在擦闪存；
+- `applyOnly` 的 finally 调 `releaseSession`，`settleLeft()` 仍为 0 → 这条会话被塞进热池。
+  注意这里**不是**保活定时器的锅：`MbbSession.startKeepAlive` 有
+  `if (this.quiet || Date.now() < this.timeline.settleUntil) return;`（源码 99 行），沉降期本该拦住它。
+  问题就在于 `settleUntil` 还是 0——保活和建链一起踩在了擦写期上。
 - `applyOnly` 不维护 `WriteEngine.active`，这段期间无法取消（`WriteEngine.ets` 只在 284、452 两处赋值）。
 
-改法：进入 `applyOnly` 前先把 `endUpload` 的沉降记上；`applyOnly` 结束时**无条件 `session.close()`、不入池**；
-补 `active` 的置位与清理。
+**改法（四步都要）：**
 
-### 7.3 其余三条（证据偏薄，不急着改）
+1. 进入 `applyOnly` 前先收尾本轮会话：把 `endUpload` 的沉降记上、`active` 置空、交还会话。
+   建议抽 `finalizeRound()` 并在 `finally` 里用标志防重复执行——否则 `return await` 之后 finally 还会再跑一遍。
+2. `applyOnly` 里置 `WriteEngine.active = session`，finally 清空（这段最长会等满沉降期，要能取消）。
+3. finally **无条件 `session.close()`，不走 `releaseSession`**。原因：`releaseSession` 只在
+   `!isOpen() || settleLeft() > 0` 时才关；`query` / `confirmCustom` **超时**时 socket 往往仍
+   `isOpen()`、沉降期又是 0，这条半死会话会被当成「可留热连接」塞进池子，下一条写入直接撞上去
+   （13 节的 2901054）。catch 路径同样要关。
+4. **界面要给等待文案。** 修好第 1 步之后，`applyOnly` 会老老实实等约 25 秒沉降期，而此刻弹窗停在
+   `WriteStep.APPLY`（97%），`WriteTask.isCancellable()` 对 APPLY 返回 false——用户看到的是一个
+   不动的 97% 且没有取消按钮。`applyOnly` 现在给 `openSession` 传的是 `gate = null`，所以一个字都不显示。
+   改为把真实 gate 传进去，用 `emit(0.97, '等待耳机完成写入（约 N 秒）')`——**不要带 step 参数**，
+   保持 APPLY 阶段，这样取消仍然是关的（数据已写入，这时取消只会留个半成品）。
+
+### 7.3 观测与待验证项（证据偏薄，不急着改）
 
 | 项 | 结论 |
 |:--|:--|
-| `AudioLink.restore()` 的 500ms 窗口 | 确有 `sleep(500)`，但之后 `release()` 还有 `AUDIO_DROP_WAIT_MS` + `AUDIO_SETTLE_MS=1000`。建议 500→1200ms 做 A/B（各 10 次看挂起率），不直接改 |
-| `WriteGuard` 未订阅 `continuousTaskCancel`(@15) / `continuousTaskSuspend`(@20) | 属实，23 可用。订阅只能给观测（把 `suspendReason` 记进日志/反馈），不能防御，优先级低 |
+| `AudioLink.restore()` 的 500ms 窗口 | 确有 `sleep(500)`，之后 `release()` 还有 `AUDIO_DROP_WAIT_MS` + `AUDIO_SETTLE_MS=1000`。建议 500→1200ms 做 A/B（各 10 次看挂起率），不直接改 |
+| **HFP 状态没纳入 `waitDrop`** | `AudioLink` 只查 A2DP（`a2dpStateOf`），而 `disconnectAllowedProfiles` 断的是全部 profile。若 A2DP 掉了但 HFP 还在拆链，ACL 仍活着，此时发 `sppConnect` 可能就是挂起的原因。**唯一还没排除的机制性猜想**：用 `hfp.createHfpAgProfile()`（API 10 起）把 HFP 状态打进 `AUDIO_RELEASE` 日志，再复现一次；成立的话 `waitDrop` 要等两个 profile 都掉 |
+| **订阅 `continuousTaskCancel`(@15) / `continuousTaskSuspend`(@20)** | 两个事件在 23 上都能用。订阅**只能给观测**（把 `suspendReason` 记进日志与反馈），不能防御。挂起原因里 `SYSTEM_SUSPEND_BLUETOOTH_NOT_USED = 9` 是 **@since 20**，可以直接引用；`SYSTEM_SUSPEND_BLUETOOTH_DATA_NOT_EXIST = 14` 是 **@since 26.0.0**，而 `compatibleSdkVersion = 6.1.0(23)`——**日志里只记数值，不要引用这个枚举名**，否则低版本设备上会踩版本校验。语义上 14 就是「BLUETOOTH_INTERACTION 长时任务一段时间没有数据流」，冷却等待的 25 秒恰好没有流量，有被挂起的可能，得靠订阅实测；但不要因此把长时任务整个延后（见第 5 节末） |
 | 用 `socket.isConnected` 预检半死 socket | 半死链路（连上不开口）它照样返回 true，现有 `rxCount` / `probeAlive` 才是有效判据，不要替换 |
-
-### 7.4 实施顺序
-
-1. 7.1 + 7.2（收敛，可单测，不改变用户可见行为）；
-2. 第 4 节自愈（兜底；7.1 修好后触发频率极低，但「极低」不等于零）；
-3. 7.3 的 A/B 与观测。
 
 ---
 
-## 8. 待决策
+## 8. 实施顺序
 
-1. 是否接受「卡死时自动重启应用」——**只重启、不自动开写**，重启后回到同一条音效的确认弹窗。
-   8.6 撤回的是「重启并继续写入」（自动开写），这一版没有越过那条线，但仍需确认审核口径。
-2. 是否先做方案 C 取证，再动 A/B——取证不影响上线，但能把「猜」变成「知道」。
+分三批，前两批互不依赖，可以并行。
+
+### 第一批：零交互改动，可立即上线
+
+| 项 | 内容 | 风险 |
+|:--|:--|:--|
+| A1 | `DeviceTimeline` 的 `settleUntil` / `cooldownUntil` 落盘 + 重启注入（4.6） | 低。不改交互，堵掉「手动重启后立刻写入 → 撞擦写期」 |
+| A2 | 7.2 `applyOnly`（`finalizeRound` + `active` + 无条件 close + 等待文案） | 低。纯 bug，不改变成功路径 |
+| A3 | 7.3 观测（HFP 状态进日志、`suspendReason` 记数值） | 低。只加日志 |
+
+### 第二批：闸门（必须先复验，再合入）
+
+7.1 的状态机（`inFlightSeq` + 一轮 `probeArmed` + 取消唤醒 + `hungSecure`）。
+
+风险中：改错会从「卡死后能自愈」倒退成「永远连不上」。复验方法——真机上制造一次挂起 →
+等满 10 秒判 STALLED → 隔十几秒再写，必须能像 17 节那样**第一枪被拒、第二枪连上**；
+如果第二枪被闸门挡住，就是 `probeArmed` 写成了「一枪」而不是「一轮」。
+
+### 第三批：自愈（方案 A）
+
+依赖 A1。要先过产品与审核口径（4.7 复用现有「重启应用」按钮，不新增）。
+
+### 为什么这么排
+
+A1/A2/A3 都不改变用户可见行为，出了问题能单独回退；而 7.1 是唯一可能「改坏」的改动，
+放在观测之后做，能拿 A3 加的日志当场验证它有没有起作用。
+方案 A 排在最后：它消费的正是前两批的成果（冷却能续上、卡死不那么频繁），先做它等于拿兜底盖住根因。
+
+---
+
+## 9. 待决策
+
+1. 第一批（A1/A2/A3）是否现在就做——不改交互，可单独回退。
+2. 「重启应用」后自动回到确认弹窗，是否只对 `WEDGED` 生效，还是 `STALLED` 也生效（`STALLED` 常自愈，放了容易误导）。
+3. 是否先做方案 C 与 HFP 取证，再动 7.1——取证不影响上线，但能把「猜」变成「知道」。
