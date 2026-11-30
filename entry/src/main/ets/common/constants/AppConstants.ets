@@ -65,6 +65,8 @@ export class DeviceSupport {
   /**
    * 唯一支持列表：实测后只需把 level 从 OFFICIAL 改成 VERIFIED，
    * 页面分组和写入提示会自动跟着变，不用搬数组。
+   * 候选机型来自华为官方「支持充电盒开盒提示音」清单：
+   * https://consumer.huawei.com/cn/support/content/zh-cn16053049/
    */
   static readonly SUPPORTED: SupportedDevice[] = [
     {
@@ -74,13 +76,11 @@ export class DeviceSupport {
       modelCodes: ['BTFT0027'],
       detailKey: 'support.detail.freeclip2'
     },
-    // 以下为华为官方支持充电盒开盒提示音的机型：
-    // https://consumer.huawei.com/cn/support/content/zh-cn16053049/
     {
-      level: DeviceSupportLevel.OFFICIAL,
+      level: DeviceSupportLevel.VERIFIED,
       names: ['HUAWEI FreeBuds 6', 'HUAWEI FreeBuds 6 悦彰耳机', '华为 FreeBuds 6'],
       modelCodes: ['BTFT0020'],
-      detailKey: 'support.detail.official'
+      detailKey: 'support.detail.verified'
     },
     {
       level: DeviceSupportLevel.VERIFIED,
@@ -235,7 +235,8 @@ export class Changelog {
         'changelog.v130.i3',
         'changelog.v130.i5',
         'changelog.v130.i6',
-        'changelog.v130.i7'
+        'changelog.v130.i7',
+        'changelog.v130.i8'
       ]
     },
     {

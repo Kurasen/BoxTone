@@ -368,6 +368,7 @@ export const ZH_STRINGS: Record<string, string> = {
   'changelog.v130.i5': '音效库自动去重：生成内容相同的音效时直接复用已有条目，不再重复保存',
   'changelog.v130.i6': '全新应用图标；优化深色与浅色模式色彩：背景更纯、卡片层次更分明、文字对比更清晰',
   'changelog.v130.i7': '修复了一些已知问题',
+  'changelog.v130.i8': '支持机型新增 FreeBuds 6（BTFT0020），盒音写入实测通过',
   'changelog.v120.note': '上一版本',
   'changelog.v120.i2': '音效库支持批量删除；正在写入的音效会锁定删除，避免写入过程中误删',
   'changelog.v120.i3': '新增「备份与导入」页：可整库备份/恢复，也能直接导入 .pcm / .raw 音效文件',

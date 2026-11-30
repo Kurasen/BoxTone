@@ -136,6 +136,11 @@ export default function localUnitTest() {
       expect(verdict.level).assertEqual(DeviceSupportLevel.VERIFIED);
     });
 
+    it('freebuds6_verified', 0, () => {
+      const verdict: DeviceVerdict = DeviceSupport.judge('BTFT0020', []);
+      expect(verdict.level).assertEqual(DeviceSupportLevel.VERIFIED);
+    });
+
     it('unknown_device', 0, () => {
       const verdict: DeviceVerdict = DeviceSupport.judge('BTFT9999', ['Unknown Buds']);
       expect(verdict.level).assertEqual(DeviceSupportLevel.UNKNOWN);

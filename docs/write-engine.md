@@ -2,7 +2,7 @@
 
 > 取代 `services/bluetooth/ToneClient.ets`（1947 行）与 `CaseWriteService` 里的编排逻辑。
 > 协议字节、建链时序、各项超时**全部沿用旧实现**——那些数值来自多轮真机日志（见
-> `write-path-analysis.md`、`write-duration-gap.md`），这次重构不动它们，只动结构和系统层保护。
+> `write-duration-gap.md` 与 `harmonyos-api-notes.md` 第 4 节），这次重构不动它们，只动结构和系统层保护。
 
 ---
 

@@ -25,7 +25,7 @@
 | FreeClip 2 | BTFT0027 | 已实测 |
 | FreeBuds Pro 5 | BTFT0023 | 已实测 |
 | FreeBuds 7 | BTFT0028 | 已实测 |
-| FreeBuds 6 | BTFT0020 | 待实测 |
+| FreeBuds 6 | BTFT0020 | 已实测 |
 
 未收录的机型仍然可以尝试：应用会先探测固件支持的能力，不支持时直接提示，不会写入任何数据。
 

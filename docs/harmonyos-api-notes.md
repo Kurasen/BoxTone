@@ -151,12 +151,31 @@ const options: socket.SppOptions = {
 **踩过的坑**
 
 - FreeClip 2 等机型多数只接受**非加密通道**，`secure: true` 经常直接返回 -1。项目会优先用上次成功的取值，其余取值作为兜底。加密通道传大包还会被耳机掐断。
-- 耳机串口**静默约 4 秒就会被收掉**，要用定时器发保活包（`ToneClient.startKeepAlive`）。
+- 耳机串口**静默约 4 秒就会被收掉**，要用定时器发保活包（`services/write/MbbSession.ets` 的 `keepAliveTimer`）。
 - `getMaxTransmitDataSize` 查询失败或返回值小于 256 时，退回默认分片 `MbbSpec.SPP_WRITE_CHUNK`；正常情况下取 `min(max, 8192)`。协议栈拒收过大的包时，自动降级为逐帧写。
 - 双耳放回盒里、手机没有任何播放时，系统仍可能把 A2DP 报成"已连接"。这时 `disconnectAllowedProfiles` 常返回 **2900099**（这条连接不是本应用发起的）。**不能当致命错误。**
   - 解法：先 `connectAllowedProfiles` 把连接"认领"到本应用名下，等约 250ms，再 `disconnectAllowedProfiles` 就能断开。
   - 擦写期间不要认领，因为认领本身会建立音频连接。
 - 鸿蒙侧 SPP 实测约 23KB/s。单条音效超过约 106KB 后，耳机在擦写阶段会失去响应，所以音效上限定为 2.8 秒。详见 `docs/write-duration-gap.md`。
+
+### 4.1 盒端规格常量与槽位（逆向 Windows 版 OpenFreebuds）
+
+协议 2（`0x09` 命令族）的盒端常量，来自反编译 + 抓包（2026-11-18）。这些值写死在耳机侧，应用层改不了，只影响我们怎么换算和校验：
+
+| 常量 | 值 | 含义 |
+|:--|:--|:--|
+| `TONE_SAMPLE_RATE` | 16755 | 播放采样率（决定音高） |
+| `TONE_PACKAGE_RATE` | 16000 | 写入时的换算基准 |
+| `TONE_MAX_SAMPLES` | 96000 | 采样点数上限（16000 × 6） |
+| `TONE_MAX_BYTES` | 192000 | = 96000 × 2 字节 |
+| `TONE_MAX_DURATION` | ≈ 5.73 s | = 96000 ÷ 16755 |
+| `TONE_PEAK` | 26213 | 归一化峰值 |
+
+全项目**没有按机型区分的音效上限**，`5.73 秒`就是上面那行除法，不是某款耳机的实测结论。
+
+**槽位**：自建音效写 **100 号**（`MbbSpec.TONE_CUSTOM_ID`，代码里用 `ToneSpec.TONE_CUSTOM_ID`），100~179 才是自定义区间。43 是出厂预置「口哨」，容量更小——早期版本一直写 43，长音效会在擦写阶段停在 96.8%；换到 100 号后，同一副耳机在 Windows 版上能把 192088 字节写到 `384176/384176` 并收到 `09 06`。
+
+**写 toneId**：读到的 12 字节只改 `[9:11] = toneId`、`[11] = (toneId != 0)`，设备号 / 音量 / 总开关原样保留。FreeClip 2 不一定回 ACK，超时不要当失败，以回读为准。
 
 ---
 

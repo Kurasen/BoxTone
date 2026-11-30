@@ -361,6 +361,7 @@ export const EN_STRINGS: Record<string, string> = {
   'changelog.v130.i5': 'Automatic de-duplication: generating an identical tone reuses the existing entry instead of saving a copy',
   'changelog.v130.i6': 'A new app icon, plus refined dark and light themes: purer backgrounds, clearer card layers and stronger text contrast',
   'changelog.v130.i7': 'Fixed several known issues',
+  'changelog.v130.i8': 'FreeBuds 6 (BTFT0020) is now verified for case-tone writing',
   'changelog.v120.note': 'Previous version',
   'changelog.v120.i2': 'Batch delete in the tone library; the tone being written is locked against deletion',
   'changelog.v120.i3': 'New Backup & Import page: back up or restore the whole library, and import .pcm / .raw files directly',
