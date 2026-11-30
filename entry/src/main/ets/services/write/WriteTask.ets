@@ -239,7 +239,8 @@ export class WriteTask {
       s.hint = hintKey.length > 0 ? I18n.t(hintKey) : '';
       // 前置检查拦下的不算一次失败写入（例如耳机没连上）
       if (s.kind === TaskKind.TONE && result.reason !== WriteReason.BLOCKED) {
-        SettingsService.recordWriteFailure();
+        // 只有串口卡死类才会真的记下静默时间，其余失败由 SettingsService 自行忽略
+        SettingsService.recordWriteFailure(result.reason);
       }
     }
     Logger.info(MODULE, `任务结束 kind=${s.kind} phase=${s.phase} code=${s.code} reason=${s.reason}`);

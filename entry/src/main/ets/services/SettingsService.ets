@@ -3,6 +3,7 @@ import { preferences } from '@kit.ArkData';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { AppStorageKey } from '../common/constants/AppConstants';
 import { Logger } from '../common/utils/Logger';
+import { ToneErrorReason } from './bluetooth/ToneTypes';
 
 const MODULE: string = 'Settings';
 
@@ -142,8 +143,17 @@ export class SettingsService {
     }
   }
 
-  /** 写入失败：记下时间，七天内不再请求评分 */
-  public static recordWriteFailure(): void {
+  /**
+   * 写入失败：只有「串口卡死」这类要用户重启应用才能恢复的失败才记时间。
+   *
+   * 不对所有失败统一静默：合盖（109017）、耳机没连、回执超时多数是环境或操作问题，
+   * 用户自己知道原因，不会因此给差评；而「每次失败都重置窗口」会让用得最勤的用户永远弹不出来
+   * （原因见 docs/rating.md 第 2.2 节）。
+   */
+  public static recordWriteFailure(reason: string): void {
+    if (reason !== ToneErrorReason.WEDGED && reason !== ToneErrorReason.STALLED) {
+      return;
+    }
     SettingsService.put(AppStorageKey.KEY_LAST_WRITE_FAIL_AT, Date.now());
   }
 

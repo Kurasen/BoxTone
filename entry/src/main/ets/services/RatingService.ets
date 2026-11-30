@@ -11,8 +11,8 @@ const DAY_MS: number = 24 * 60 * 60 * 1000;
 const MIN_WRITES: number = 2;
 /** 距首次使用至少几天：刚装上就弹像在讨要评分 */
 const MIN_DAYS: number = 3;
-/** 写入失败后多久内不打扰：用户正烦着，这时候弹等于火上浇油 */
-const FAIL_QUIET_DAYS: number = 7;
+/** 串口卡死后多久内不打扰：刚被折腾过，当天别弹，隔天情绪就淡了（见 docs/rating.md 2.2） */
+const FAIL_QUIET_MS: number = 24 * 60 * 60 * 1000;
 /**
  * 两次请求的间隔由「上次结果」决定（华为官方博客建议的动态延后）：
  * 成功弹出 / 当前版本已评 / 次数上限 → 一个月后再问；
@@ -79,10 +79,11 @@ export class RatingService {
       Logger.dev(MODULE, `跳过：已使用 ${used} 天，需满 ${MIN_DAYS} 天`);
       return;
     }
-    // 4) 最近写入失败过
+    // 4) 最近一次串口卡死（要重启才能恢复的那种）
     const failAt: number = SettingsService.getLastWriteFailureAt();
-    if (failAt > 0 && now - failAt < FAIL_QUIET_DAYS * DAY_MS) {
-      Logger.dev(MODULE, `跳过：${RatingService.daysOf(now - failAt)} 天前有写入失败，需静默 ${FAIL_QUIET_DAYS} 天`);
+    if (failAt > 0 && now - failAt < FAIL_QUIET_MS) {
+      Logger.dev(MODULE, `跳过：${RatingService.hoursOf(now - failAt)} 小时前串口卡死过，` +
+        `需静默 ${FAIL_QUIET_MS / (60 * 60 * 1000)} 小时`);
       return;
     }
 
@@ -118,6 +119,11 @@ export class RatingService {
   /** 毫秒差换成天数，日志里可读一些（保留一位小数） */
   private static daysOf(ms: number): string {
     return (ms / DAY_MS).toFixed(1);
+  }
+
+  /** 毫秒差换成小时，静默窗口只有 24 小时，按天显示会全是 0.x */
+  private static hoursOf(ms: number): string {
+    return (ms / (60 * 60 * 1000)).toFixed(1);
   }
 
   /**
