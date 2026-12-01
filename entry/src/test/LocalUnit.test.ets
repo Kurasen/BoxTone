@@ -161,7 +161,7 @@ export default function localUnitTest() {
         lastFailAt: 0,
         nextAskAt: 0
       };
-      expect(RatingService.shouldAsk(base, NOW)).assertTrue();
+      expect(RatingService.skipReason(base, NOW)).assertNull();
 
       const waiting: RatingState = {
         writeCount: 2,
@@ -169,7 +169,8 @@ export default function localUnitTest() {
         lastFailAt: 0,
         nextAskAt: NOW + 1
       };
-      expect(RatingService.shouldAsk(waiting, NOW)).assertFalse();
+      const waitReason: string | null = RatingService.skipReason(waiting, NOW);
+      expect(waitReason !== null && waitReason.indexOf('下次可问') >= 0).assertTrue();
 
       const due: RatingState = {
         writeCount: 2,
@@ -177,7 +178,7 @@ export default function localUnitTest() {
         lastFailAt: 0,
         nextAskAt: NOW
       };
-      expect(RatingService.shouldAsk(due, NOW)).assertTrue();
+      expect(RatingService.skipReason(due, NOW)).assertNull();
     });
 
     it('write_count_boundary', 0, () => {
@@ -187,7 +188,8 @@ export default function localUnitTest() {
         lastFailAt: 0,
         nextAskAt: 0
       };
-      expect(RatingService.shouldAsk(oneWrite, NOW)).assertFalse();
+      const reason: string | null = RatingService.skipReason(oneWrite, NOW);
+      expect(reason !== null && reason.indexOf('成功写入') >= 0).assertTrue();
     });
 
     it('first_use_72h_boundary', 0, () => {
@@ -197,7 +199,8 @@ export default function localUnitTest() {
         lastFailAt: 0,
         nextAskAt: 0
       };
-      expect(RatingService.shouldAsk(neverUsed, NOW)).assertFalse();
+      const neverReason: string | null = RatingService.skipReason(neverUsed, NOW);
+      expect(neverReason !== null && neverReason.indexOf('需满') >= 0).assertTrue();
 
       const oneMsShort: RatingState = {
         writeCount: 2,
@@ -205,7 +208,8 @@ export default function localUnitTest() {
         lastFailAt: 0,
         nextAskAt: 0
       };
-      expect(RatingService.shouldAsk(oneMsShort, NOW)).assertFalse();
+      const shortReason: string | null = RatingService.skipReason(oneMsShort, NOW);
+      expect(shortReason !== null && shortReason.indexOf('需满') >= 0).assertTrue();
 
       const exact72h: RatingState = {
         writeCount: 2,
@@ -213,7 +217,7 @@ export default function localUnitTest() {
         lastFailAt: 0,
         nextAskAt: 0
       };
-      expect(RatingService.shouldAsk(exact72h, NOW)).assertTrue();
+      expect(RatingService.skipReason(exact72h, NOW)).assertNull();
     });
 
     it('failure_quiet_24h_boundary', 0, () => {
@@ -223,7 +227,8 @@ export default function localUnitTest() {
         lastFailAt: NOW - (24 * HOUR_MS - 1),
         nextAskAt: 0
       };
-      expect(RatingService.shouldAsk(within24h, NOW)).assertFalse();
+      const reason: string | null = RatingService.skipReason(within24h, NOW);
+      expect(reason !== null && reason.indexOf('串口卡死') >= 0).assertTrue();
 
       const exact24h: RatingState = {
         writeCount: 2,
@@ -231,7 +236,18 @@ export default function localUnitTest() {
         lastFailAt: NOW - 24 * HOUR_MS,
         nextAskAt: 0
       };
-      expect(RatingService.shouldAsk(exact24h, NOW)).assertTrue();
+      expect(RatingService.skipReason(exact24h, NOW)).assertNull();
+    });
+
+    it('cooldown_for_error_codes', 0, () => {
+      expect(RatingService.cooldownFor(1021500009)).assertEqual(365 * DAY_MS);
+      expect(RatingService.cooldownFor(1021500007)).assertEqual(30 * DAY_MS);
+      expect(RatingService.cooldownFor(1021500008)).assertEqual(30 * DAY_MS);
+      expect(RatingService.cooldownFor(1021500006)).assertEqual(30 * DAY_MS);
+      expect(RatingService.cooldownFor(1021500001)).assertEqual(3 * DAY_MS);
+      expect(RatingService.cooldownFor(1021500002)).assertEqual(3 * DAY_MS);
+      expect(RatingService.cooldownFor(1021500003)).assertEqual(3 * DAY_MS);
+      expect(RatingService.cooldownFor(0)).assertEqual(30 * DAY_MS);
     });
   });
 }

@@ -75,33 +75,30 @@ export class RatingService {
       SettingsService.setNextRatingAskAt(now + RETRY_AFTER_SUCCESS_MS);
     } catch (error) {
       const err: BusinessError = error as BusinessError;
-      if (err.code === 1021500009) {
-        // 一年内已评：按官方硬限制一年后再问
-        SettingsService.setNextRatingAskAt(now + RETRY_AFTER_YEAR_MS);
-        Logger.dev(MODULE, `系统按配额拒绝 code=1021500009（一年内已评），延后一年`);
-      } else if (err.code === 1021500007 || err.code === 1021500008) {
-        // 当前版本已评 / 次数上限：一个月后再问
-        SettingsService.setNextRatingAskAt(now + RETRY_AFTER_SUCCESS_MS);
-        Logger.dev(MODULE, `系统按配额拒绝 code=${err.code}，延后一个月`);
-      } else if (TRANSIENT_CODES.indexOf(err.code) >= 0) {
-        // 临时故障：3 天后再给一次机会
-        SettingsService.setNextRatingAskAt(now + RETRY_AFTER_TRANSIENT_MS);
-        Logger.dev(MODULE, `评分弹窗未展示 code=${err.code}（临时故障），延后 3 天`);
-      } else {
-        // 未登录华为账号（006）、参数或 context 异常（004/005）等：重试意义不大，按一个月冷却
-        SettingsService.setNextRatingAskAt(now + RETRY_AFTER_SUCCESS_MS);
-        Logger.dev(MODULE, `评分弹窗未展示 code=${err.code} ${err.message}，延后一个月`);
-      }
+      const code: number = err !== undefined && err !== null ? err.code : 0;
+      const message: string = err !== undefined && err !== null && err.message !== undefined ? err.message : '';
+      const cooldownMs: number = RatingService.cooldownFor(code);
+      SettingsService.setNextRatingAskAt(now + cooldownMs);
+      Logger.dev(MODULE, `评分弹窗未展示 code=${code} ${message}，延后 ${cooldownMs / DAY_MS} 天`);
     }
   }
 
-  /** 纯条件判定（不查进程内 asking、不写日志），便于单测覆盖四个前置条件与边界 */
-  public static shouldAsk(state: RatingState, now: number): boolean {
-    return RatingService.skipReason(state, now) === null;
+  /** 根据系统评分弹窗返回码决定下次可再问的冷却时长（毫秒） */
+  public static cooldownFor(code: number): number {
+    if (code === 1021500009) {
+      // 一年内已评：按官方硬限制一年后再问
+      return RETRY_AFTER_YEAR_MS;
+    }
+    if (TRANSIENT_CODES.indexOf(code) >= 0) {
+      // 临时故障：3 天后再给一次机会
+      return RETRY_AFTER_TRANSIENT_MS;
+    }
+    // 1021500007 本版本已评 / 1021500008 次数上限 / 1021500006 未登录华为账号 / 其余：一个月后再问
+    return RETRY_AFTER_SUCCESS_MS;
   }
 
-  /** 返回第一个未通过条件的原因；全部满足时返回 null */
-  private static skipReason(state: RatingState, now: number): string | null {
+  /** 校验四个前置条件：全部满足返回 null，否则返回首个未通过原因（生产与单测共用同一入口） */
+  public static skipReason(state: RatingState, now: number): string | null {
     // 1) 还没到下次可问时间：冷却时长由上次结果决定（成功/已评→30天，一年内已评→365天）
     if (state.nextAskAt > 0 && now < state.nextAskAt) {
       return `跳过：距下次可问还有 ${RatingService.daysOf(state.nextAskAt - now)} 天`;
