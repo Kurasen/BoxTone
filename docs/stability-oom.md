@@ -196,7 +196,9 @@ release 包同样记录，不含用户数据。接口全部按本地 SDK `@ohos.
    - **完整写入与日志导出**：确认 release 编译产物的功能、协议常量、`AppStorageKey`、i18n 文案正常；
    - **生产隔离验证**：确认「我的」连点版本号 3 次**毫无反应**，且导出日志中 `[D]` 条数为 `0`（测试入口与内部报文不会漏到线上；调试菜单与 `[D]` 日志需切回 `debug` 包 `./tools/dev.sh build` 测试）。
 
-   **1.3.0 留档（2026-12-01）**：`dist/boxtone-release-release.hap`（2,362,859 字节）与 `dist/boxtone-1.3.0-release-sourceMaps.map`（859,669 字节）。注意 `dist/` 会被 `build.sh clean` 或后续构建覆盖，**必须上传 AGC，并在仓库外另存一份**。
+   **1.3.0 实测（2026-12-01）**：`release debug` 包已重装启动，`bm dump` 确认 `appProvisionType: "debug"` 而 `"debug": false`，`hilog` 无 `[D]` 行；**完整写入项由真发布签名包覆盖**（8 连写 8/8 通过、导出日志 201 条全为 `[I]`），两类包功能路径一致，未在侧载包上重复。
+
+   **1.3.0 留档（2026-12-01）**：`dist/boxtone-release-release.hap`（2,362,859 字节，SHA256 `8D12C3DE…`）与 `dist/boxtone-1.3.0-release-sourceMaps.map`（859,669 字节，SHA256 `DD326DB7…`），已复制到仓库外留档。注意 `dist/` 会被 `build.sh clean` 或后续构建覆盖，**送测包以仓库外那份为准，并同步上传 AGC**。
 
 ---
 
