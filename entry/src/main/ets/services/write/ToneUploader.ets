@@ -39,7 +39,7 @@ class FlushEnd {
 /**
  * 诊断用：发出「开始传输」后多久还没等到第一个窗口就记一笔（只记日志，不影响判定）。
  * 2026-11-26 真机正常 93~451ms；21:47:02 那次握手中耳机连回音频，09 09 之后 8 秒没有任何窗口，
- * 最后以 idleMs 超时整包重来。见 docs/write-engine.md 第 12 节。
+ * 最后以 idleMs 超时整包重来。见 docs/write-engine.md 第 8.2 节。
  */
 const START_STALL_NOTE_MS: number = 2000;
 

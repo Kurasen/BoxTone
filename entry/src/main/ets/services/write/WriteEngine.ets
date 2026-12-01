@@ -307,7 +307,7 @@ export class WriteEngine {
           session.endUpload(flashed);
           if (flashed) {
             // 设备页「保存中」与沉降期用同一个时钟：设备页、写入弹窗倒计时、前置提示的秒数一致，
-            // 设备页一变回已连接，下一条写入就不再等待（docs/write-engine.md 13.1）。
+            // 设备页一变回已连接，下一条写入就不再等待（docs/write-engine.md 第 8.2 节）。
             // 放在 endUpload 之后：成功路径上 try 里的 return 先于这里执行，那时沉降期还没记
             BluetoothService.markCaseSettling(deviceId, DeviceTimeline.of(deviceId).settleLeft());
           }
@@ -320,7 +320,7 @@ export class WriteEngine {
           await session.readDeviceModel();
           const protocol: number = await session.protocolVersion();
           // 诊断：握手花了多久、此刻音频是否已被连回。21:47:02 那次在握手结束后 100ms 内被连回，
-          // 随后 09 09 没有任何窗口；先攒样本，不据此改时序（docs/write-engine.md 第 12 节）
+          // 随后 09 09 没有任何窗口；先攒样本，不据此改时序（docs/write-engine.md 第 8.2 节）
           trace(`HANDSHAKE_DONE ms=${Date.now() - linkedAt} audio=${session.audio.isLinked() ? 'linked' : 'down'} ` +
             `sinceRelease=${WriteEngine.sinceRelease(session.audio)}ms`);
           // 传输前音频又被系统连回：数据还没开始发，可以完整走「认领 + 断开 + 等它真正掉下去」

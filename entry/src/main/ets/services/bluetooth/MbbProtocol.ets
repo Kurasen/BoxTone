@@ -272,7 +272,7 @@ export class PacketAssembler {
 export class ToneStatusCodec {
   /**
    * 传输中合上盒盖：耳机以 09 07 上报 0x0001A9D9。
-   * 2026-11-26 19:37:16、22:55:37 两次真机都是用户中途合盖（docs/write-engine.md 8.1、14 节）。
+   * 2026-11-26 19:37:16、22:55:37 两次真机都是用户中途合盖（docs/write-engine.md 第 8.2 节）。
    */
   static readonly LID_CLOSED: number = 109017;
 

@@ -162,7 +162,7 @@ export class BluetoothService {
   /**
    * 记下 cause（baseProfile.DisconnectCause，API 12 起），看音频掉线/连回各是什么原因；
    * 0=USER_DISCONNECT、1~3=需由键盘/鼠标/车机侧发起、4=TOO_MANY_CONNECTED_DEVICES、5=CONNECT_FAIL_INTERNAL（SDK baseProfile.d.ts），
-   * 用于排查「握手期间被连回 / 收尾期间耳机自己掉音频」，见 docs/write-engine.md 第 12 节。
+   * 用于排查「握手期间被连回 / 收尾期间耳机自己掉音频」，见 docs/write-engine.md 第 8.2 节。
    */
   private static logA2dpState(data: baseProfile.StateChangeParam): void {
     const now: number = Date.now();
@@ -748,9 +748,9 @@ export class BluetoothService {
     BluetoothService.ignoredIds.clear();
   }
 
-  // ---------------- 仅 debug 包：模拟测试机房（docs/stability-oom.md 第 5 节，结果见附录 A9） ----------------
+  // ---------------- 仅 debug 包：模拟测试机房（docs/stability-oom.md 第 5 / 7 节） ----------------
   //
-  // 家里只有两三台设备，且每次扫描拿到的虚拟地址相同（docs 附录 A7.6，distinct=2），旧逻辑靠地址去重就兜住了，复现不出现场。
+  // 家里只有两三台设备，且每次扫描拿到的虚拟地址相同（docs/stability-oom.md 第 2 节，distinct=2），旧逻辑靠地址去重就兜住了，复现不出现场。
   // 这里用随机地址直接喂发现回调，模拟「周围几十台设备 + 每次扫描都换虚拟地址」。地址随机生成，不对应真实设备。
 
   /** 防线 1：本应用没在扫描时（相当于系统蓝牙页在扫），喂 count 个随机地址，期望全部丢弃 */

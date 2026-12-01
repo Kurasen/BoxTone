@@ -14,7 +14,7 @@ export interface ConnectTicket {
 /**
  * 进程级 SPP 建链闸门（不依赖蓝牙 Kit，可脱离真机单测）。
  *
- * 解决的问题（docs/write-recovery.md 7.1）：
+ * 解决的问题（docs/write-engine.md 第 8.1 节）：
  * 1. 鸿蒙没有取消已发出 sppConnect 的接口：有一条请求正在飞（inFlightSeq !== 0）时，
  *    绝不并发叠发第二条。
  * 2. 请求超时无回调（hungOpen）且还没走完等待窗时，不发新请求；但等满窗口判 STALLED 后，

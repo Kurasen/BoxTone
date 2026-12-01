@@ -94,7 +94,7 @@ export class AudioLink {
    *
    * `disconnectAllowedProfiles` 断的是全部 profile，但 `waitDrop` 只盯着 A2DP。
    * 如果 A2DP 掉了、HFP 还在拆链（3）或者还没连上（1），ACL 仍然活着，此时发 `sppConnect`
-   * 可能就是挂起的原因。这是目前唯一还没被排除的机制性猜想（docs/write-recovery.md 7.3）。
+   * 可能就是挂起的原因。12-01 真机 7 轮已证实 a2dp=0 时 hfp 同步归 0（docs/write-engine.md 第 7 节），此处保留原始枚举日志供观测。
    * 不要把 1/3 折叠成 -1：那样日志里分不出「正在拆链」和「查不到」。
    */
   static hfpStateOf(address: string): number {
@@ -162,7 +162,7 @@ export class AudioLink {
       this.trace(`AUDIO_LINK_RELEASED ms=${Date.now() - startedAt} ` +
         `a2dp=${AudioLink.a2dpStateOf(this.address)} hfp=${AudioLink.hfpStateOf(this.address)}`);
       // profile 断开不等于 ACL 已拆完：等 1 秒再发第一枪（MbbSpec.AUDIO_SETTLE_MS）。
-      // 2026-11-26 试过 2 秒：第一枪照样被拒，只是整体慢了 1 秒，见 docs/write-engine.md 9.2
+      // 2026-11-26 试过 2 秒：第一枪照样被拒，只是整体慢了 1 秒，见 docs/write-engine.md 第 7 节
       await sleep(MbbSpec.AUDIO_SETTLE_MS);
       return true;
     }

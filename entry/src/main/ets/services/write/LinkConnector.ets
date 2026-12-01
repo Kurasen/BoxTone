@@ -108,7 +108,7 @@ export class LinkConnector {
      *
      * 2026-11-26 对照：非加密优先、加密优先、断开后等 1 秒、等 2 秒，四种组合下都是
      * 「第一枪被耳机拒（-1，约 0.7 秒）、第二枪成功」，与通道和等待时长都无关。
-     * 两种通道都能用，顺序无所谓，保留加密优先（成功样本更多）。详见 docs/write-engine.md 9.2。
+     * 两种通道都能用，顺序无所谓，保留加密优先（成功样本更多）。详见 docs/write-engine.md 第 7 节。
      */
     const modes: boolean[] = [true, false];
     let lastError: ToneError | null = null;
