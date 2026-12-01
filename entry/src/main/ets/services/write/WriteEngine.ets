@@ -285,6 +285,33 @@ export class WriteEngine {
         const linkedAt: number = Date.now();
         let before: ToneStatus | null = null;
         let uploadState: UploadState | null = null;
+        /**
+         * 本轮会话收尾：记沉降期、交还会话。
+         *
+         * 为什么要单独抽出来：DATA_WRITTEN 分支是 `return await applyOnly(...)`，applyOnly 连同它自己的
+         * finally 会先于本轮 finally 执行。那时 endUpload 还没跑，timeline.settleUntil 还是 0——
+         * applyOnly 会不等沉降就建链（耳机正在擦闪存），结束后 releaseSession 还会把会话当「可留热连接」收进池子。
+         * 所以补发之前先显式收尾一次，finally 靠这个标志跳过。
+         */
+        let roundFinalized: boolean = false;
+        const finalizeRound = (): void => {
+          if (roundFinalized) {
+            return;
+          }
+          roundFinalized = true;
+          WriteEngine.active = null;
+          // 耳机收完整包才会去擦闪存：这时记沉降期，下一次连接要等它。
+          // 传到一半断开不记——那种情况由串口掉线时记下的冷却负责，和旧实现一致
+          const flashed: boolean = uploadState !== null && uploadState.receivedAll;
+          session.endUpload(flashed);
+          if (flashed) {
+            // 设备页「保存中」与沉降期用同一个时钟：设备页、写入弹窗倒计时、前置提示的秒数一致，
+            // 设备页一变回已连接，下一条写入就不再等待（docs/write-engine.md 13.1）。
+            // 放在 endUpload 之后：成功路径上 try 里的 return 先于这里执行，那时沉降期还没记
+            BluetoothService.markCaseSettling(deviceId, DeviceTimeline.of(deviceId).settleLeft());
+          }
+          WriteEngine.releaseSession(session);
+        };
         try {
           gate.emit(0.04, I18n.t('stage.readStatus'));
           before = await session.query();
@@ -345,7 +372,9 @@ export class WriteEngine {
           if (failure.reason === ToneErrorReason.DATA_WRITTEN) {
             Logger.warn(MODULE, '音效数据已写入，改为换链路只补发选中命令');
             gate.emit(0.97, I18n.t('write.stageApplyOnly'));
-            return await WriteEngine.applyOnly(deviceId, neutral, startedAt, settleWait, failure);
+            // 顺序不能换：先把沉降期落到旧会话上，applyOnly 建链时才会等
+            finalizeRound();
+            return await WriteEngine.applyOnly(deviceId, neutral, gate, startedAt, settleWait, failure);
           }
           // 数据还没收完就断链：耳机侧没有落盘，整包重来一轮
           if (round < WriteSpec.MAX_UPLOAD_ROUNDS && !receivedAll && WriteEngine.isLinkFailure(failure)) {
@@ -360,18 +389,7 @@ export class WriteEngine {
           }
           throw failure;
         } finally {
-          WriteEngine.active = null;
-          // 耳机收完整包才会去擦闪存：这时记沉降期，下一次连接要等它。
-          // 传到一半断开不记——那种情况由串口掉线时记下的冷却负责，和旧实现一致
-          const flashed: boolean = uploadState !== null && uploadState.receivedAll;
-          session.endUpload(flashed);
-          if (flashed) {
-            // 设备页「保存中」与沉降期用同一个时钟：设备页、写入弹窗倒计时、前置提示的秒数一致，
-            // 设备页一变回已连接，下一条写入就不再等待（docs/write-engine.md 13.1）。
-            // 放在 endUpload 之后：成功路径上 try 里的 return 先于这里执行，那时沉降期还没记
-            BluetoothService.markCaseSettling(deviceId, DeviceTimeline.of(deviceId).settleLeft());
-          }
-          WriteEngine.releaseSession(session);
+          finalizeRound();
         }
       }
       throw new ToneError(I18n.f('write.failedWith', [`${3003}`]));
@@ -380,31 +398,71 @@ export class WriteEngine {
     }
   }
 
-  /** 数据已在耳机里：换一条新链路只补「选中自定义槽位」 */
-  private static async applyOnly(deviceId: string, neutral: boolean, startedAt: number, settleWait: number,
-    original: ToneError): Promise<WriteOutcome> {
+  /**
+   * 数据已在耳机里：换一条新链路只补「选中自定义槽位」。
+   *
+   * 调用前 runWrite 已经 `finalizeRound()`，所以这里的建链会老老实实等满沉降期（最长约 25 秒）。
+   * 这段时间弹窗停在 APPLY（97%），不能把 gate 直接丢给 openSession——那样会退回 WAIT，
+   * 进度条消失、步骤条倒退两步、标题也变回「正在连接耳机」。所以传入 onWait 自己发文案。
+   */
+  private static async applyOnly(deviceId: string, neutral: boolean, gate: ProgressGate | null, startedAt: number,
+    settleWait: number, original: ToneError): Promise<WriteOutcome> {
     let session: MbbSession | null = null;
+    // runWrite 在 `return await` 之后不再读 settleWait，本段等待就地累加即可
+    let totalWait: number = settleWait;
+    const notifyWait = (kind: string, leftMs: number): void => {
+      if (gate === null) {
+        return;
+      }
+      if (leftMs <= 0) {
+        // 等待结束：立刻切回「重新连接以应用音效」，别让副标题停在「约 1 秒」进建链
+        gate.emit(0.97, I18n.t('write.stageApplyOnly'), WriteStep.APPLY);
+        return;
+      }
+      const seconds: string = `${Math.max(1, Math.ceil(leftMs / 1000))}`;
+      const text: string = kind === LinkConnector.WAIT_SETTLE ?
+        I18n.f('write.stageWaitFlashForApply', [seconds]) : I18n.t('write.stageWaitReady');
+      gate.emit(0.97, text, WriteStep.APPLY);
+    };
     try {
       session = await WriteEngine.openSession(deviceId, neutral, null, 2, MbbSpec.CONNECT_TOTAL_BUDGET_MS,
-        (): void => {
-        });
+        (ms: number): void => {
+          totalWait += ms;
+        }, notifyWait);
+      WriteEngine.active = session;
       const current: ToneStatus = await session.query();
       const status: ToneStatus = await session.confirmCustom(current.volume);
-      Logger.info(MODULE, `补发选中成功 槽位=${status.toneId} 音量=${status.volume}`);
+      Logger.info(MODULE, `补发选中成功 槽位=${status.toneId} 音量=${status.volume} wait=${totalWait - settleWait}ms`);
       const outcome: WriteOutcome = new WriteOutcome(status);
       outcome.via = 'apply-only';
       outcome.attempts = 2;
-      WriteEngine.fillOutcome(outcome, session, deviceId, startedAt, settleWait);
+      WriteEngine.fillOutcome(outcome, session, deviceId, startedAt, totalWait);
       WriteEngine.logMatrix(deviceId, session, 'ok', 'via=apply-only');
       // 数据是上一轮写进去的：保存窗口由那一轮的 finally 按沉降期设置
       WriteEngine.scheduleAudioRestore(deviceId, 0);
       return outcome;
     } catch (error) {
       Logger.warn(MODULE, `补发选中失败：${SppErrors.messageOf(error)}`);
+      /**
+       * 这一段最长要等 25 秒沉降再重连，期间合盖、卡死、耳机够不着都可能发生。
+       * 这些结局各有各的引导（合盖 → 开盖重试；卡死 → 重启应用），直接 throw original
+       * 会把它们全吞成 DATA_WRITTEN 的原始错误码，用户就看不到该做什么了。
+       */
+      if (isToneError(error)) {
+        const tone: ToneError = error as ToneError;
+        if (tone.reason === ToneErrorReason.WEDGED || tone.reason === ToneErrorReason.STALLED ||
+          tone.reason === ToneErrorReason.UNREACHABLE) {
+          Logger.warn(MODULE, `补发选中失败按新错误上报 reason=${tone.reason} code=${tone.code}`);
+          throw tone;
+        }
+      }
       throw original;
     } finally {
+      WriteEngine.active = null;
       if (session !== null) {
-        WriteEngine.releaseSession(session);
+        // 一律关掉、不进热池：走到这里说明耳机刚写完闪存，随后会自己收掉串口；
+        // 而且超时那条路径 socket 往往还是 isOpen()，交给 releaseSession 会被当成「可留热连接」
+        session.close();
       }
     }
   }
@@ -488,7 +546,8 @@ export class WriteEngine {
    * gate 为 null 时不显示阶段文案（后台回滚、命令类操作）。
    */
   private static async openSession(deviceId: string, neutral: boolean, gate: ProgressGate | null, round: number,
-    budgetMs: number, onWaited: (ms: number) => void): Promise<MbbSession> {
+    budgetMs: number, onWaited: (ms: number) => void,
+    onWait?: (kind: string, leftMs: number) => void): Promise<MbbSession> {
     const timeline: DeviceTimeline = DeviceTimeline.of(deviceId);
     const cancelled: () => boolean = (): boolean => WriteEngine.cancelRequested;
     const pooled: MbbSession | null = WriteEngine.takePooled(deviceId);
@@ -500,6 +559,11 @@ export class WriteEngine {
     }
     let logged: boolean = false;
     const waited: number = await connector.waitDeviceReady((kind: string, leftMs: number): void => {
+      if (onWait !== undefined) {
+        // 补发选中阶段：调用方要保持「正在应用 97%」，只换细节文案（见 applyOnly）
+        onWait(kind, leftMs);
+        return;
+      }
       if (gate === null) {
         return;
       }
@@ -516,7 +580,12 @@ export class WriteEngine {
       }
     });
     onWaited(waited);
-    if (waited > 0 && gate !== null) {
+    if (onWait !== undefined) {
+      // 等待结束的通知：不补这一下，等完沉降进建链的那几秒里副标题会停在「约 1 秒」
+      if (waited > 0) {
+        onWait(LinkConnector.WAIT_SETTLE, 0);
+      }
+    } else if (waited > 0 && gate !== null) {
       // 标题已是「正在连接耳机」：细节行不再重复，改为提醒保持入盒开盖
       gate.emit(0.02, I18n.t('write.stageKeepCase'));
     }

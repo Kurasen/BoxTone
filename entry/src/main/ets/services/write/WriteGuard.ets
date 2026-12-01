@@ -32,10 +32,45 @@ export class WriteGuard {
   private static backgroundedDuringHold: boolean = false;
   private static backgroundSince: number = 0;
   private static backgroundTotalMs: number = 0;
+  /** 长时任务事件只订阅一次 */
+  private static taskEventsBound: boolean = false;
 
   /** EntryAbility.onCreate 里登记 */
   static attach(context: common.UIAbilityContext): void {
     WriteGuard.context = context;
+    WriteGuard.bindTaskEvents();
+  }
+
+  /**
+   * 长时任务被系统取消/挂起时留一条日志。
+   *
+   * 只能观测，不能防御：`SYSTEM_SUSPEND_BLUETOOTH_DATA_NOT_EXIST`（14）的语义是
+   * 「BLUETOOTH_INTERACTION 任务一段时间没有数据流」，而写完音效后的沉降等待恰好 25 秒没有流量。
+   * 它是不是「后台 >5 秒 → 下一条秒拒」的原因，只能靠这条日志在真机上对时间。
+   * 枚举名是 @since 26.0.0，本工程兼容 23，所以只记数值。
+   */
+  private static bindTaskEvents(): void {
+    if (WriteGuard.taskEventsBound) {
+      return;
+    }
+    WriteGuard.taskEventsBound = true;
+    try {
+      backgroundTaskManager.on('continuousTaskCancel',
+        (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
+          Logger.warn(MODULE, `CONTINUOUS_TASK_CANCEL reason=${info.reason}`);
+        });
+    } catch (error) {
+      Logger.warn(MODULE, `订阅长时任务取消失败 code=${(error as BusinessError).code}`);
+    }
+    try {
+      backgroundTaskManager.on('continuousTaskSuspend',
+        (info: backgroundTaskManager.ContinuousTaskSuspendInfo): void => {
+          Logger.warn(MODULE, `CONTINUOUS_TASK_SUSPEND id=${info.continuousTaskId} ` +
+            `state=${info.suspendState ? 'suspended' : 'active'} reason=${info.suspendReason}`);
+        });
+    } catch (error) {
+      Logger.warn(MODULE, `订阅长时任务挂起失败 code=${(error as BusinessError).code}`);
+    }
   }
 
   /** EntryAbility.onForeground / onBackground 里调用 */

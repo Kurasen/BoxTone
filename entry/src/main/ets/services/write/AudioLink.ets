@@ -1,4 +1,4 @@
-import { a2dp, connection, constant } from '@kit.ConnectivityKit';
+import { a2dp, connection, constant, hfp } from '@kit.ConnectivityKit';
 import { MbbSpec } from '../../common/constants/AppConstants';
 import { DeviceTimeline } from './DeviceTimeline';
 import { SppErrors } from './SppErrors';
@@ -89,6 +89,23 @@ export class AudioLink {
     }
   }
 
+  /**
+   * 目标设备的 HFP 状态：**返回原始枚举** 0=已断开 1=连接中 2=已连接 3=断开中，查询异常返回 -1。只用于诊断日志。
+   *
+   * `disconnectAllowedProfiles` 断的是全部 profile，但 `waitDrop` 只盯着 A2DP。
+   * 如果 A2DP 掉了、HFP 还在拆链（3）或者还没连上（1），ACL 仍然活着，此时发 `sppConnect`
+   * 可能就是挂起的原因。这是目前唯一还没被排除的机制性猜想（docs/write-recovery.md 7.3）。
+   * 不要把 1/3 折叠成 -1：那样日志里分不出「正在拆链」和「查不到」。
+   */
+  static hfpStateOf(address: string): number {
+    try {
+      const profile: hfp.HandsFreeAudioGatewayProfile = hfp.createHfpAgProfile();
+      return profile.getConnectionState(address) as number;
+    } catch (error) {
+      return -1;
+    }
+  }
+
   /** 音频通道是否还占着这台耳机；精确状态取不到时退回全局状态 */
   static linked(address: string): boolean {
     const precise: number = AudioLink.a2dpStateOf(address);
@@ -110,7 +127,8 @@ export class AudioLink {
    * 断不掉是要直接试串口的理由，不是终止写入的理由。
    */
   async release(): Promise<boolean> {
-    this.trace(`AUDIO_STATE a2dp=${AudioLink.a2dpStateOf(this.address)} global=${AudioLink.globalProfileState()}`);
+    this.trace(`AUDIO_STATE a2dp=${AudioLink.a2dpStateOf(this.address)} hfp=${AudioLink.hfpStateOf(this.address)} ` +
+      `global=${AudioLink.globalProfileState()}`);
     if (!this.isLinked()) {
       this.state = AudioGateState.IDLE;
       this.trace('AUDIO_LINK_IDLE 音频通道本来就没连');
@@ -141,7 +159,8 @@ export class AudioLink {
       this.state = AudioGateState.RELEASED;
       this.releasedAt = Date.now();
       this.timeline.releaseHint = true;
-      this.trace(`AUDIO_LINK_RELEASED ms=${Date.now() - startedAt}`);
+      this.trace(`AUDIO_LINK_RELEASED ms=${Date.now() - startedAt} ` +
+        `a2dp=${AudioLink.a2dpStateOf(this.address)} hfp=${AudioLink.hfpStateOf(this.address)}`);
       // profile 断开不等于 ACL 已拆完：等 1 秒再发第一枪（MbbSpec.AUDIO_SETTLE_MS）。
       // 2026-11-26 试过 2 秒：第一枪照样被拒，只是整体慢了 1 秒，见 docs/write-engine.md 9.2
       await sleep(MbbSpec.AUDIO_SETTLE_MS);
@@ -149,7 +168,8 @@ export class AudioLink {
     }
     this.state = AudioGateState.KEPT;
     this.timeline.releaseHint = false;
-    this.trace('AUDIO_LINK_KEPT 音频通道仍在，改为直接尝试串口');
+    this.trace(`AUDIO_LINK_KEPT 音频通道仍在，改为直接尝试串口 ` +
+      `a2dp=${AudioLink.a2dpStateOf(this.address)} hfp=${AudioLink.hfpStateOf(this.address)}`);
     return false;
   }
 

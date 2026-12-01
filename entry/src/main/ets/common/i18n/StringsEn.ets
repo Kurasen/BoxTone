@@ -465,6 +465,7 @@ export const EN_STRINGS: Record<string, string> = {
   'write.success': 'Close the lid once, then open it to hear the new tone',
   'write.successApplyOnly': 'Close the lid once, then open it to hear the new tone',
   'write.stageApplyOnly': 'Reconnecting to apply',
+  'write.stageWaitFlashForApply': 'Earbuds cooling down, applying in ~{0}s',
   'write.stageLinkRetry': 'Link lost, reconnecting',
   'write.failedWith': 'Write failed ({0}). See the log.',
   // Next-step hints: the numeric code only matters when reporting a bug

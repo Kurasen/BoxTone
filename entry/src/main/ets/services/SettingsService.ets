@@ -30,6 +30,13 @@ export interface RatingState {
   askedAt: number;
 }
 
+/** 一台耳机的沉降/冷却快照：绝对时间戳，`savedAt` 只用于日志与诊断 */
+export interface TimelineSnapshot {
+  settleUntil: number;
+  cooldownUntil: number;
+  savedAt: number;
+}
+
 /**
  * 轻量设置存储（Preferences）
  */
@@ -132,8 +139,48 @@ export class SettingsService {
     return SettingsService.store !== undefined;
   }
 
-  // ---- 应用评分的判断依据 ----
+  // ---- 每台耳机的沉降/冷却（重启后仍要生效）----
 
+  /**
+   * 落盘一台耳机的沉降/冷却。
+   *
+   * 存绝对时间戳而不是剩余毫秒：剩余量必须配一个采样时刻，否则恢复时用哪个时间点去扣很容易搞错，
+   * 一扣多就会提前放行、正好撞上耳机擦闪存。
+   * 用 `|` 拼字符串而不是 JSON：只有一个固定形状，解析失败也不会抛。
+   */
+  public static saveTimeline(address: string, settleUntil: number, cooldownUntil: number): void {
+    if (address.length === 0) {
+      return;
+    }
+    SettingsService.put(`${AppStorageKey.KEY_TIMELINE_PREFIX}${address.toUpperCase()}`,
+      `${Math.floor(settleUntil)}|${Math.floor(cooldownUntil)}|${Date.now()}`);
+  }
+
+  /** 读回快照；没有、或格式不对时返回 null（不抛错，恢复失败就当没写过） */
+  public static loadTimeline(address: string): TimelineSnapshot | null {
+    if (address.length === 0) {
+      return null;
+    }
+    const raw: string = SettingsService.getString(
+      `${AppStorageKey.KEY_TIMELINE_PREFIX}${address.toUpperCase()}`, '');
+    if (raw.length === 0) {
+      return null;
+    }
+    const parts: string[] = raw.split('|');
+    if (parts.length !== 3) {
+      return null;
+    }
+    const settleUntil: number = Number.parseInt(parts[0], 10);
+    const cooldownUntil: number = Number.parseInt(parts[1], 10);
+    const savedAt: number = Number.parseInt(parts[2], 10);
+    if (Number.isNaN(settleUntil) || Number.isNaN(cooldownUntil) || Number.isNaN(savedAt)) {
+      return null;
+    }
+    const snapshot: TimelineSnapshot = { settleUntil: settleUntil, cooldownUntil: cooldownUntil, savedAt: savedAt };
+    return snapshot;
+  }
+
+  // ---- 应用评分的判断依据 ----
   /** 成功写入一次：累加计数，首次成功时记下「开始使用」的时间 */
   public static recordWriteSuccess(): void {
     const count: number = SettingsService.getNumber(AppStorageKey.KEY_WRITE_SUCCESS_COUNT, 0) + 1;
@@ -219,6 +266,14 @@ export class SettingsService {
     return store.getSync(key, fallback) as number;
   }
 
+  private static getString(key: string, fallback: string): string {
+    const store: preferences.Preferences | undefined = SettingsService.store;
+    if (store === undefined) {
+      return fallback;
+    }
+    return store.getSync(key, fallback) as string;
+  }
+
   private static put(key: string, value: number | boolean | string): void {
     const store: preferences.Preferences | undefined = SettingsService.store;
     if (store === undefined) {
@@ -226,7 +281,10 @@ export class SettingsService {
     }
     try {
       store.putSync(key, value);
-      store.flush();
+      // 同步刷盘：flush() 返回 Promise，原来既没 await 也没 catch，等于挂着一个未处理的 rejection；
+      // 而第三批的「点击→落盘→restartApp」是紧接着执行的（不走 onDestroy），异步刷盘可能来不及。
+      // flushSync 从 API 14 起提供，本工程兼容 23，可以直接用。
+      store.flushSync();
     } catch (error) {
       Logger.exception(MODULE, `写入设置 ${key} 失败`, error as BusinessError);
     }

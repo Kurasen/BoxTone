@@ -458,6 +458,11 @@ export class AppStorageKey {
   static readonly KEY_RATING_ASKED_AT: string = 'rating_asked_at';
   /** 调试：写后间隔覆盖（毫秒），0 = 默认。只在 debug 包读取 */
   static readonly KEY_DEBUG_FLASH_GAP: string = 'debug_flash_gap_ms';
+  /**
+   * 每台耳机的沉降/冷却快照，键为前缀 + 地址。
+   * 进程重启后靠它恢复「耳机还在擦闪存」这件事，否则用户一回来就建链会撞上擦写期。
+   */
+  static readonly KEY_TIMELINE_PREFIX: string = 'timeline.';
   /** AppStorage 主题纪元：切换外观时自增，触发组件重绘 */
   static readonly THEME_EPOCH: string = 'themeEpoch';
 }

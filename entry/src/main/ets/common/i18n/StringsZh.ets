@@ -471,6 +471,7 @@ export const ZH_STRINGS: Record<string, string> = {
   'write.success': '请合盖一下耳机，再开盖即可听到新音效',
   'write.successApplyOnly': '请合盖一下耳机，再开盖即可听到新音效',
   'write.stageApplyOnly': '重新连接以应用音效',
+  'write.stageWaitFlashForApply': '耳机冷却中，约 {0} 秒后应用音效',
   'write.stageLinkRetry': '链路中断，正在重连',
   'write.failedWith': '写入失败（{0}），详见日志',
   // 写入失败的下一步建议：错误码本身只有反馈时才需要，用户要的是「现在该做什么」
