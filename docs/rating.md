@@ -1,7 +1,7 @@
 # 应用评分（commentManager）
 
 > 代码：`services/RatingService.ets`、`services/SettingsService.ets`（`recordWriteSuccess` /
-> `recordWriteFailure` / `markRatingAsked`）、`pages/settings/ProfilePage.ets`（调试入口）
+> `recordWriteFailure` / `setNextRatingAskAt`）、`pages/settings/ProfilePage.ets`（调试入口）
 > 接口：`@kit.AppGalleryKit` 的 `commentManager.showCommentDialog(context)`，`@since 6.0.0(20)`
 
 ---
@@ -21,9 +21,9 @@
 
 | # | 条件 | 常量 | 依据字段 |
 |--:|:--|:--|:--|
-| 1 | 距上次可问时间已到 | 由上次结果决定，见第 3 节 | `rating_asked_at` |
+| 1 | 已到下次可问时间 | 由上次结果决定，见第 3 节 | `rating_asked_at` |
 | 2 | 成功写入 ≥ 2 次 | `MIN_WRITES = 2` | `write_success_count` |
-| 3 | 距**首次成功写入** ≥ 3 天 | `MIN_DAYS = 3` | `first_use_at` |
+| 3 | 距**首次成功写入** ≥ 3 天（满 72 小时） | `MIN_DAYS = 3` | `first_use_at` |
 | 4 | 距最近一次**串口卡死** ≥ 24 小时 | `FAIL_QUIET_MS` | `last_write_fail_at` |
 
 任一条不满足都会打一条 `Logger.dev`，release 包不输出；排查「这个用户为什么从没被请求过评分」
@@ -35,7 +35,7 @@
 
 - 装了很久但从没写成功过的用户，条件 3 永远不满足（这是有意为之，没体验过核心功能不该被问评分）；
 - 每个用户各自计时，**和应用上架时间无关**；
-- 11 月 28 日上架、当天第一次写成功 → 12 月 1 日之后才满足 3 天（11 月只有 30 天）。
+- 11 月 28 日上架、当天第一次写成功 → 满 72 小时（12 月 1 日对应时刻之后）才满足 3 天（11 月只有 30 天）。
   看起来像「等上架满 3 天」，其实是第一次成功写入的时间刚好也是 28 日。
 
 ### 2.2 为什么只对「串口卡死」静默 24 小时
@@ -57,7 +57,7 @@
 
 ## 3. 冷却与系统配额
 
-调用成功或失败后都会用 `markRatingAsked(下次可问时间)` 记一笔，时长由结果决定：
+调用成功或失败后都会用 `setNextRatingAskAt(下次可问时间)` 记一笔，时长由结果决定：
 
 | 结果 | 下次可问 | 说明 |
 |:--|:--|:--|
@@ -89,7 +89,7 @@
 debug 包 → 我的 → 连点版本号 3 次 → 调试菜单 → 评分测试
 ```
 
-`RatingService.simulateSatisfied()` 会把条件临时置成「写入 2 次 / 3 天前开始使用 / 无卡死 / 从未请求」，
+`RatingService.simulateSatisfied()` 会把条件临时置成「写入 2 次 / 72 小时前开始使用 / 无卡死 / 从未请求」，
 走完整正式判断，结束后用 `snapshotRating()` / `restoreRating()` 原样恢复，测多少次都不污染真实数据。
 
 **绕不过去的**：系统配额。这台设备或账号已经评过，会返回 `007/008/009`；没登录华为账号返回 `006`。
@@ -104,7 +104,7 @@ debug 包 → 我的 → 连点版本号 3 次 → 调试菜单 → 评分测试
 | `write_success_count` | 每次写入成功 +1 | 条件 2 |
 | `first_use_at` | 第一次写入成功（仅一次） | 条件 3 的起点 |
 | `last_write_fail_at` | 串口卡死时（WEDGED/STALLED） | 条件 4 |
-| `rating_asked_at` | 每次请求后（含失败） | 条件 1 |
+| `rating_asked_at` | 每次请求后（含失败），写入的是下次可问时间戳 | 条件 1（历史键名） |
 
 **不进备份**：`.boxtone` 只备份音效与清单，这四个字段不包含。重装或换机后从零开始——
 需要重新写成功 2 次、再等 3 天，评分入口才会再次出现。这是有意为之：新设备上的使用深度应该重新计。
