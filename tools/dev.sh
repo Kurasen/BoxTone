@@ -9,6 +9,7 @@
 #   ./tools/dev.sh build      只构建 debug HAP
 #   ./tools/dev.sh build release  构建 release HAP（发布签名，产物在 dist/）
 #   ./tools/dev.sh build release debug   release 编译 + 调试签名（可在本机安装，用来验证混淆）
+#   ./tools/dev.sh test       跑本地单元测试（hypium）
 #   ./tools/dev.sh install    只安装已有产物（增量覆盖）
 #   ./tools/dev.sh run        只启动已安装的应用
 #   ./tools/dev.sh reinstall  卸载后重装（会清空应用数据，换签名后必须用）
@@ -171,6 +172,18 @@ do_build() {
   fi
 }
 
+do_test() {
+  need_build_tools
+  info "运行本地单元测试"
+  local start=$SECONDS
+  if "$NODE" "$HVIGOR" --mode module -p module=entry@default -p buildMode=test test --no-daemon; then
+    ok "单测通过，用时 $((SECONDS - start))s"
+  else
+    die "单测失败"
+    return 1
+  fi
+}
+
 do_install() {
   ensure_device
   # 优先装「最近一次构建」的产物。
@@ -259,6 +272,7 @@ do_reconnect() {
 case "$MODE" in
   # 构建失败必须中止：否则会继续用上一次的旧产物安装，装上去的包和刚改的代码不一致
   build)     do_build || exit 1 ;;
+  test)      do_test || exit 1 ;;
   install)   do_install ;;
   run)       do_run ;;
   reinstall) do_reinstall ;;
