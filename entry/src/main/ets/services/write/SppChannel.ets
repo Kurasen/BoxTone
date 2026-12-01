@@ -8,7 +8,9 @@ import { MbbProtocol, PacketAssembler } from '../bluetooth/MbbProtocol';
 import { CancelledError, ToneError } from '../bluetooth/ToneTypes';
 import { DeviceTimeline } from './DeviceTimeline';
 import { PacketInbox, PacketMatcher } from './PacketInbox';
+import { ConnectTicket, SppConnectGate } from './SppConnectGate';
 import { SppErrors } from './SppErrors';
+import { WriteSpec } from './WriteSpec';
 import { TraceSink } from './WriteTypes';
 
 const MODULE: string = 'SppChannel';
@@ -40,14 +42,10 @@ export class SppChannel {
    * 合盖只能重置耳机，重置不了手机这边的协议栈状态。
    */
   private static openIds: Set<number> = new Set<number>();
-  /** sppConnect 超时后仍未回调的请求数：系统里可能还挂着一个出站连接 */
-  private static pendingTimeouts: number = 0;
   /** 正在等挂起请求迟到回调的人：回调来了就把结果交给它，而不是直接关掉 */
   private static lateWaiter: ((id: number) => void) | null = null;
-  /** 每条 sppConnect 的序号：只等「最近一次超时」的那一条，不被更早的陈年挂起干扰 */
-  private static requestSeq: number = 0;
-  private static hungSeq: number = 0;
-  private static hungOpen: boolean = false;
+  /** 进程级建链闸门：防止在无回调挂起或飞行中请求上叠发 sppConnect */
+  private static readonly gate: SppConnectGate = new SppConnectGate();
 
   /**
    * 最近一次超时的那条请求是否还挂着。
@@ -55,17 +53,44 @@ export class SppChannel {
    * 各等 10 秒再判卡死——其实那几次是耳机正常拒绝。所以只认最近超时的那一条。
    */
   static isHung(): boolean {
-    return SppChannel.hungOpen;
+    return SppChannel.gate.isHung();
+  }
+
+  /** 最近一次超时的 sppConnect 使用的通道模式（迟到成功时用它建 listen） */
+  static hungSecure(): boolean {
+    return SppChannel.gate.hungSecure();
+  }
+
+  /** 等满挂起窗口后放行下一轮探测 */
+  static armProbe(): void {
+    SppChannel.gate.armProbe();
+  }
+
+  /** 撞上 GATE_HUNG 时是否应升级为 WEDGED（纯查询；不升级时由调用方显式调 armProbe） */
+  static shouldEscalateHung(fastRejectsSeen: number, wedgedPreviously: boolean): boolean {
+    return SppChannel.gate.shouldEscalateHung(fastRejectsSeen, wedgedPreviously);
+  }
+
+  /** 唤醒正在等迟到回调的 waiter（用户取消时立刻脱身，不必等完当前分片） */
+  static wakeLateWaiter(): void {
+    const waiter: ((id: number) => void) | null = SppChannel.lateWaiter;
+    if (waiter !== null) {
+      SppChannel.lateWaiter = null;
+      waiter(-2);
+    }
   }
 
   /**
    * 等挂起的那条 sppConnect 迟到回调。
-   * 返回值：>= 0 迟到成功、串口 id 交给调用方使用；-1 迟到失败；-2 这段时间内仍没回调。
+   * 返回值：>= 0 迟到成功、串口 id 交给调用方使用；-1 迟到失败；-2 这段时间内仍没回调或已取消。
    * 一次只允许一个等待者；超时会自动注销，之后迟到的成功连接照旧立刻关掉。
    */
-  static awaitLate(timeoutMs: number): Promise<number> {
-    if (!SppChannel.hungOpen) {
+  static awaitLate(timeoutMs: number, cancelled?: () => boolean): Promise<number> {
+    if (!SppChannel.gate.isHung()) {
       return Promise.resolve(-1);
+    }
+    if (cancelled !== undefined && cancelled()) {
+      return Promise.resolve(-2);
     }
     return new Promise<number>((resolve: (value: number) => void) => {
       let done: boolean = false;
@@ -91,7 +116,7 @@ export class SppChannel {
   /** 诊断用：当前没关的串口与悬挂的连接请求 */
   static ledger(): string {
     const ids: number[] = Array.from(SppChannel.openIds);
-    return `open=[${ids.join(',')}] pending=${SppChannel.pendingTimeouts}`;
+    return `open=[${ids.join(',')}] pending=${SppChannel.gate.pendingCount()}`;
   }
 
   /** 关掉本进程遗留的串口（不属于任何活跃会话）；返回关掉的数量 */
@@ -160,8 +185,18 @@ export class SppChannel {
    * 蓝牙栈在设备无响应时可能永远不回调，所以自己加超时；超时后才回来的连接立刻关掉，避免占住串口。
    */
   static connect(address: string, secure: boolean, timeoutMs: number, neutral: boolean): Promise<number> {
-    SppChannel.requestSeq++;
-    const seq: number = SppChannel.requestSeq;
+    let ticket: ConnectTicket;
+    try {
+      ticket = SppChannel.gate.acquire();
+    } catch (error) {
+      Logger.warn(MODULE, `建链闸门拦截 ${(error as ToneError).diagnostic}`);
+      return Promise.reject(error as Error);
+    }
+    const seq: number = ticket.seq;
+    if (ticket.probing) {
+      Logger.info(MODULE, `GATE_PROBE seq=${seq} secure=${secure} ${SppChannel.ledger()}`);
+    }
+    const startedAt: number = Date.now();
     return new Promise<number>((resolve: (value: number) => void, reject: (reason: ToneError) => void) => {
       let settled: boolean = false;
       const timer: number = setTimeout(() => {
@@ -169,9 +204,7 @@ export class SppChannel {
           return;
         }
         settled = true;
-        SppChannel.pendingTimeouts++;
-        SppChannel.hungSeq = seq;
-        SppChannel.hungOpen = true;
+        SppChannel.gate.onTimeout(seq, secure);
         Logger.warn(MODULE, `CONNECT_HUNG secure=${secure} ${timeoutMs}ms 无回调 ${SppChannel.ledger()}`);
         reject(new ToneError(I18n.t('toneErr.connectTimeout')));
       }, timeoutMs);
@@ -183,12 +216,8 @@ export class SppChannel {
       try {
         socket.sppConnect(address, options, (error: BusinessError, id: number) => {
           if (settled) {
-            SppChannel.pendingTimeouts = Math.max(0, SppChannel.pendingTimeouts - 1);
             const lateOk: boolean = error === undefined || error === null || error.code === 0;
-            const latest: boolean = seq === SppChannel.hungSeq;
-            if (latest) {
-              SppChannel.hungOpen = false;
-            }
+            const latest: boolean = SppChannel.gate.onLate(seq, lateOk);
             // 有人在等这条请求：结果交给它（成功的串口直接拿去用）
             const waiter: ((id: number) => void) | null = latest ? SppChannel.lateWaiter : null;
             if (waiter !== null) {
@@ -214,7 +243,12 @@ export class SppChannel {
           }
           settled = true;
           clearTimeout(timer);
-          if (error !== undefined && error !== null && error.code !== 0) {
+          const ok: boolean = error === undefined || error === null || error.code === 0;
+          const tookMs: number = Date.now() - startedAt;
+          const fastReject: boolean = !ok && error !== undefined && error !== null &&
+            error.code === SppErrors.NOT_ACCEPTED && tookMs < WriteSpec.FAST_REJECT_MS;
+          SppChannel.gate.onSettled(seq, ok, fastReject);
+          if (!ok) {
             reject(SppErrors.describe(error, neutral));
             return;
           }
@@ -224,6 +258,7 @@ export class SppChannel {
       } catch (error) {
         settled = true;
         clearTimeout(timer);
+        SppChannel.gate.onSettled(seq, false, false);
         reject(SppErrors.describe(error, neutral));
       }
     });
