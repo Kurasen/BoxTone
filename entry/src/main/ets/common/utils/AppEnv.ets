@@ -3,7 +3,8 @@ import { common } from '@kit.AbilityKit';
 /**
  * 运行环境标记。
  *
- * `applicationInfo.debug` 是包自身的属性（debug 签名带调试标记，release 包为 false），
+ * `applicationInfo.debug` 由编译模式决定（`buildMode=debug` 为 true，`buildMode=release` 为 false，
+ * 与签名证书 `appProvisionType` 无关；即使「release 编译 + debug 签名」侧载验证时也为 false）。
  * 本地就能判断，不需要联网、也不依赖任何服务端配置。
  *
  * 用途：
