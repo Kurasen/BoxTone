@@ -459,8 +459,8 @@ connect():
 | 项 | 结论 |
 |:--|:--|
 | `AudioLink.restore()` 的 500ms 窗口 | 确有 `sleep(500)`，之后 `release()` 还有 `AUDIO_DROP_WAIT_MS` + `AUDIO_SETTLE_MS=1000`。建议 500→1200ms 做 A/B（各 10 次看挂起率），不直接改 |
-| **HFP 状态没纳入 `waitDrop`** | `AudioLink` 只查 A2DP（`a2dpStateOf`），而 `disconnectAllowedProfiles` 断的是全部 profile。若 A2DP 掉了但 HFP 还在拆链，ACL 仍活着，此时发 `sppConnect` 可能就是挂起的原因。**唯一还没排除的机制性猜想**：用 `hfp.createHfpAgProfile().getConnectionState(address)` 把 HFP 原始状态（0 断开 / 1 连接中 / 2 已连接 / 3 断开中，异常 -1）打进 `AUDIO_STATE`、`AUDIO_LINK_RELEASED`、`AUDIO_LINK_KEPT` 三处日志再复现——**别把 1/3 折叠成 -1**，否则日志里分不出「正在拆链」和「查不到」。成立的话 `waitDrop` 要等两个 profile 都掉 |
-| **订阅 `continuousTaskCancel`(@15) / `continuousTaskSuspend`(@20)** | 两个事件在 23 上都能用。订阅**只能给观测**（把 `suspendReason` 记进日志与反馈），不能防御。挂起原因里 `SYSTEM_SUSPEND_BLUETOOTH_NOT_USED = 9` 是 **@since 20**，可以直接引用；`SYSTEM_SUSPEND_BLUETOOTH_DATA_NOT_EXIST = 14` 是 **@since 26.0.0**，而 `compatibleSdkVersion = 6.1.0(23)`——**日志里只记数值，不要引用这个枚举名**，否则低版本设备上会踩版本校验。语义上 14 就是「BLUETOOTH_INTERACTION 长时任务一段时间没有数据流」，冷却等待的 25 秒恰好没有流量，有被挂起的可能，得靠订阅实测；但不要因此把长时任务整个延后（见第 5 节末） |
+| **HFP 状态没纳入 `waitDrop`** | `AudioLink` 只查 A2DP（`a2dpStateOf`），而 `disconnectAllowedProfiles` 断的是全部 profile。**12-01 真机验证已排除**：debug 包连续 7 轮写入均记录 `AUDIO_STATE a2dp=1 hfp=2` → `AUDIO_LINK_RELEASED ... a2dp=0 hfp=0`（183–205ms 内同步断开），未出现 A2DP 掉而 HFP 残留，暂不改 `waitDrop` |
+| **订阅 `continuousTaskCancel`(@15) / `continuousTaskSuspend`(@20)** | 两个事件在 23 上都能用。订阅**只能给观测**（把 `suspendReason` 记进日志与反馈），不能防御。挂起原因里 `SYSTEM_SUSPEND_BLUETOOTH_NOT_USED = 9` 是 **@since 20**，可以直接引用；`SYSTEM_SUSPEND_BLUETOOTH_DATA_NOT_EXIST = 14` 是 **@since 26.0.0**，而 `compatibleSdkVersion = 6.1.0(23)`——**日志里只记数值，不要引用这个枚举名**，否则低版本设备上会踩版本校验。12-01 后台 7.2s / 3.9s 写入均未触发取消或挂起，继续保持观测 |
 | 用 `socket.isConnected` 预检半死 socket | 半死链路（连上不开口）它照样返回 true，现有 `rxCount` / `probeAlive` 才是有效判据，不要替换 |
 
 ---
@@ -497,8 +497,11 @@ A1/A2/A3 都不改变用户可见行为，出了问题能单独回退；而 7.1 
 
 ---
 
-## 9. 待决策
+## 9. 实施进度与 1.3.1 待办（2026-12-01 更新）
 
-1. 第一批（A1/A2/A3）是否现在就做——不改交互，可单独回退。
-2. 「重启应用」后自动回到确认弹窗，是否只对 `WEDGED` 生效，还是 `STALLED` 也生效（`STALLED` 常自愈，放了容易误导）。
-3. 是否先做方案 C 与 HFP 取证，再动 7.1——取证不影响上线，但能把「猜」变成「知道」。
+- **1.3.0 已落地**：第一批（`f9cf3a5`）与第二批 `SppConnectGate`（`b2b7957`，合入 `main` `9244825`）；release 真机 8 连写 8/8 通过，debug 后台/秒拒 `LINK_WEDGED` 与近 3 分钟后 `LINK_UNWEDGED` 自恢复均已实测验证（仅 `STALLED → GATE_PROBE` 真机未碰到，由单测覆盖）。
+- **1.3.1 待办**：
+  1. **第三批自愈 `WriteJournal`（方案 A）**：点「重启应用」后恢复到确认弹窗，按既定折中方案仅对 `WEDGED` 与「同进程连续 2 次 `STALLED`」生效；
+  2. **线上首枪诊断日志**：将首枪建链失败（`code + ms`，不含 MAC）升到 `Logger.info` 或附在 `LINK_OPEN`，方便 release 包排查为什么总是 `tries=2`；
+  3. **25 秒写后等待摸底**：按 `docs/write-test-report.md` 第 6 节在同副耳机上测 `20s → 15s → 10s`；
+  4. **`STALLED → GATE_PROBE` 真机顺手补验**：遇到无回调挂起时确认日志链路。
