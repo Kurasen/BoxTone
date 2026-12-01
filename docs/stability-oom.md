@@ -187,6 +187,17 @@ release 包同样记录，不含用户数据。接口全部按本地 SDK `@ohos.
    - 期望：`live` 各页面恒为 1，没有 `MEM_DUP`、`MEM_LEAK`；`heap` 稳定在一个平台上（不单调上涨）。
 3. **拿 OOM 快照**：测试平台「日志文件」页签下载 heapsnapshot（日志里有 `DumpHeapSnapshotBeforeOOM`），DevEco Profiler 按构造器看 `TonePage / GlassCard / SliderBlock / DeviceRow / WaveformView` 实例数与引用链。
 4. **sourcemap**：本次栈 `Cannot get SourceMap info`。上架包对应的 `sourceMaps.map` 需要留档（或上传 AGC 崩溃服务），否则以后的栈对不上行号。
+5. **release 包真机验证（送测前必做）**：当前 `entry/build-profile.json5` 中 `release` 的 `obfuscation.ruleOptions.enable` 为 `false`（未开启代码混淆；若后续开启，必须用本项重测一遍再送审）。区分两类包：
+   - **`release` 编译 + `debug` 签名**（发布证书无法侧载 `9568322`，用此组合侧载验证 release 编译产物；此时 `AppEnv.isDebug()` 为 `true`）：
+     ```bash
+     ./tools/dev.sh build release debug
+     ./tools/dev.sh install && ./tools/dev.sh run && ./tools/dev.sh log
+     ```
+     装机后验证：**完整写入一条音效**（核对协议常量、`AppStorageKey`、i18n 文案）、**评分调试入口**（「我的」→ 连点版本号 3 次 → 评分测试，确认 `Rating` 与 `simulateSatisfied()` 正常）、**导出一次诊断日志**。
+   - **真发布签名包**（`./tools/dev.sh build release`，通过应用市场内测 / 云测安装，此时 `AppEnv.isDebug()` 为 `false`）：
+     确认「我的」连点版本号 3 次**毫无反应**，且导出日志中 `[D]` 条数为 `0`（验证测试入口与内部日志未泄漏到线上）。
+
+   **1.3.0 留档（2026-12-01）**：`dist/boxtone-release-release.hap`（2,362,859 字节）与 `dist/boxtone-1.3.0-release-sourceMaps.map`（859,669 字节）。注意 `dist/` 会被 `build.sh clean` 或后续构建覆盖，**必须上传 AGC，并在仓库外另存一份**。
 
 ---
 
