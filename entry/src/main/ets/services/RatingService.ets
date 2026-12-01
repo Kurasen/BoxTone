@@ -27,7 +27,7 @@ const RETRY_AFTER_YEAR_MS: number = 365 * DAY_MS;
 const RETRY_AFTER_TRANSIENT_MS: number = 3 * DAY_MS;
 const TRANSIENT_CODES: number[] = [1021500001, 1021500002, 1021500003];
 
-interface CooldownPolicy {
+export interface CooldownPolicy {
   ms: number;
   tag: string;
 }
@@ -88,13 +88,8 @@ export class RatingService {
     }
   }
 
-  /** 根据系统评分弹窗返回码决定下次可再问的冷却时长（毫秒） */
-  public static cooldownFor(code: number): number {
-    return RatingService.cooldownPolicy(code).ms;
-  }
-
-  /** 冷却时长与日志标签共用同一张错误码映射，避免后续只改一处导致不一致 */
-  private static cooldownPolicy(code: number): CooldownPolicy {
+  /** 冷却时长与日志标签共用同一张错误码映射（生产与单测共用同一入口） */
+  public static cooldownPolicy(code: number): CooldownPolicy {
     if (code === 1021500009) {
       // 一年内已评：按官方硬限制一年后再问
       return { ms: RETRY_AFTER_YEAR_MS, tag: '一年内已评' };

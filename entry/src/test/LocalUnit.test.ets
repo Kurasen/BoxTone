@@ -8,7 +8,7 @@ import {
   MbbSpec,
   ToneSpec
 } from '../main/ets/common/constants/AppConstants';
-import { RatingService } from '../main/ets/services/RatingService';
+import { CooldownPolicy, RatingService } from '../main/ets/services/RatingService';
 import { RatingState } from '../main/ets/services/SettingsService';
 
 /**
@@ -278,15 +278,38 @@ export default function localUnitTest() {
       expect(RatingService.skipReason(exact24h, NOW)).assertNull();
     });
 
-    it('cooldown_for_error_codes', 0, () => {
-      expect(RatingService.cooldownFor(1021500009)).assertEqual(365 * DAY_MS);
-      expect(RatingService.cooldownFor(1021500007)).assertEqual(30 * DAY_MS);
-      expect(RatingService.cooldownFor(1021500008)).assertEqual(30 * DAY_MS);
-      expect(RatingService.cooldownFor(1021500006)).assertEqual(30 * DAY_MS);
-      expect(RatingService.cooldownFor(1021500001)).assertEqual(3 * DAY_MS);
-      expect(RatingService.cooldownFor(1021500002)).assertEqual(3 * DAY_MS);
-      expect(RatingService.cooldownFor(1021500003)).assertEqual(3 * DAY_MS);
-      expect(RatingService.cooldownFor(0)).assertEqual(30 * DAY_MS);
+    it('cooldown_policy_for_error_codes', 0, () => {
+      const pYear: CooldownPolicy = RatingService.cooldownPolicy(1021500009);
+      expect(pYear.ms).assertEqual(365 * DAY_MS);
+      expect(pYear.tag).assertEqual('一年内已评');
+
+      const pRated: CooldownPolicy = RatingService.cooldownPolicy(1021500007);
+      expect(pRated.ms).assertEqual(30 * DAY_MS);
+      expect(pRated.tag).assertEqual('本版本已评或次数上限');
+
+      const pQuota: CooldownPolicy = RatingService.cooldownPolicy(1021500008);
+      expect(pQuota.ms).assertEqual(30 * DAY_MS);
+      expect(pQuota.tag).assertEqual('本版本已评或次数上限');
+
+      const pAccount: CooldownPolicy = RatingService.cooldownPolicy(1021500006);
+      expect(pAccount.ms).assertEqual(30 * DAY_MS);
+      expect(pAccount.tag).assertEqual('未登录华为账号');
+
+      const t1: CooldownPolicy = RatingService.cooldownPolicy(1021500001);
+      expect(t1.ms).assertEqual(3 * DAY_MS);
+      expect(t1.tag).assertEqual('临时故障');
+
+      const t2: CooldownPolicy = RatingService.cooldownPolicy(1021500002);
+      expect(t2.ms).assertEqual(3 * DAY_MS);
+      expect(t2.tag).assertEqual('临时故障');
+
+      const t3: CooldownPolicy = RatingService.cooldownPolicy(1021500003);
+      expect(t3.ms).assertEqual(3 * DAY_MS);
+      expect(t3.tag).assertEqual('临时故障');
+
+      const pOther: CooldownPolicy = RatingService.cooldownPolicy(0);
+      expect(pOther.ms).assertEqual(30 * DAY_MS);
+      expect(pOther.tag).assertEqual('其他错误');
     });
   });
 }
