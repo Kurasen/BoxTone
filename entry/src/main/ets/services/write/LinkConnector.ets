@@ -5,6 +5,7 @@ import { CancelledError, TONE_CODE_UNREACHABLE, ToneError, ToneErrorReason } fro
 import { AudioGateState, AudioLink, RestoreOutcome } from './AudioLink';
 import { DeviceTimeline } from './DeviceTimeline';
 import { SppChannel } from './SppChannel';
+import { GATE_BUSY_TAG, GATE_HUNG_TAG } from './SppConnectGate';
 import { SppErrors } from './SppErrors';
 import { WriteSpec } from './WriteSpec';
 import { TraceSink } from './WriteTypes';
@@ -120,6 +121,8 @@ export class LinkConnector {
     let fastRejects: number = 0;
     /** 本轮累计「秒拒」次数：沿用进程级卡死判定的前提——请求根本没出手机 */
     let fastRejectsSeen: number = 0;
+    /** 本轮遇到 GATE_BUSY（上一条仍在飞）时最多同参数退避重试一次 */
+    let busyRetried: boolean = false;
     /** 是否出现过「音频已松开、耳机却完全不回应」：耳机还在忙，此后的拒绝多半是卡死 */
     let sawBusyTimeout: boolean = false;
     /** 本轮是否已经尝试过把音频连回来 */
@@ -167,9 +170,23 @@ export class LinkConnector {
           (postRelease ? MbbSpec.CONNECT_POST_RELEASE_MS : MbbSpec.CONNECT_TIMEOUT_MS);
         const sinceRelease: number = this.audio.releasedAt > 0 ? Date.now() - this.audio.releasedAt : -1;
         this.trace(`CONNECT try secure=${secure} round=${round + 1} timeout=${timeout} sinceRelease=${sinceRelease}ms`);
-        const tryAt: number = Date.now();
+        let tryAt: number = Date.now();
         try {
-          const channel: SppChannel = await this.connectAndListen(secure, timeout);
+          let channel: SppChannel;
+          try {
+            channel = await this.connectAndListen(secure, timeout);
+          } catch (firstError) {
+            const firstTone: ToneError = SppErrors.describe(firstError, this.neutral);
+            if (!busyRetried && firstTone.diagnostic.indexOf(GATE_BUSY_TAG) === 0) {
+              busyRetried = true;
+              await sleep(200);
+              this.throwIfCancelled();
+              tryAt = Date.now();
+              channel = await this.connectAndListen(secure, timeout);
+            } else {
+              throw firstError as Error;
+            }
+          }
           if (LinkConnector.wedgedSince > 0) {
             Logger.info(MODULE, `LINK_UNWEDGED 卡死 ${Date.now() - LinkConnector.wedgedSince}ms 后自行恢复`);
             LinkConnector.wedgedSince = 0;
@@ -182,18 +199,31 @@ export class LinkConnector {
             throw error as Error;
           }
           const failure: ToneError = SppErrors.describe(error, this.neutral);
+          if (failure.diagnostic.indexOf(GATE_HUNG_TAG) === 0) {
+            // 闸门处于关闭状态：若本轮已有秒拒（或探针刚被秒拒关闸）且此前已判过挂起/卡死 → 升级 WEDGED；
+            // 否则显式 armProbe 放行下一轮探测再抛 STALLED，避免卡死在「每次都开局 GATE_HUNG → STALLED」的死循环里
+            if (SppChannel.shouldEscalateHung(fastRejectsSeen, LinkConnector.wedgedSince > 0)) {
+              throw this.wedged(`${failure.diagnostic} fast_reject=${fastRejectsSeen}`);
+            }
+            SppChannel.armProbe();
+            throw this.stalled(failure.diagnostic);
+          }
+          if (failure.diagnostic.indexOf(GATE_BUSY_TAG) === 0) {
+            throw failure;
+          }
           lastError = failure;
           const tookMs: number = Date.now() - tryAt;
           this.trace(`CONNECT_FAILED secure=${secure} code=${failure.code} ms=${tookMs} ${failure.message}`);
           // 这一条请求超时且系统一直没回调：先等它回来，绝不在它挂着的时候再塞新请求
           if (failure.code === 0 && tookMs >= timeout - 100 && SppChannel.isHung()) {
-            const adopted: SppChannel | null = await this.waitHungConnect(secure);
+            const adopted: SppChannel | null = await this.waitHungConnect();
             if (adopted !== null) {
               LinkConnector.wedgedSince = 0;
-              Logger.info(MODULE, `CONNECTED secure=${secure} ms=${Date.now() - startedAt} audio=${this.audio.state} via=late`);
+              Logger.info(MODULE, `CONNECTED secure=${adopted.secure} ms=${Date.now() - startedAt} audio=${this.audio.state} via=late`);
               return adopted;
             }
             if (SppChannel.isHung()) {
+              SppChannel.armProbe();
               throw this.stalled(`hung_connect secure=${secure} waited=${WriteSpec.HUNG_CONNECT_WAIT_MS}ms`);
             }
           }
@@ -278,13 +308,13 @@ export class LinkConnector {
    * 挂起的连接请求：不再发新请求，等它迟到回调。
    * 返回迟到成功的通道；迟到失败返回 null（照常重试）；等满仍没回来也返回 null，由调用方判定卡死。
    */
-  private async waitHungConnect(secure: boolean): Promise<SppChannel | null> {
+  private async waitHungConnect(): Promise<SppChannel | null> {
     Logger.warn(MODULE, `CONNECT_HUNG_WAIT 连接请求挂起，最多再等 ${WriteSpec.HUNG_CONNECT_WAIT_MS}ms，期间不发新请求`);
     const startedAt: number = Date.now();
     const until: number = startedAt + WriteSpec.HUNG_CONNECT_WAIT_MS;
     while (Date.now() < until) {
       this.throwIfCancelled();
-      const id: number = await SppChannel.awaitLate(Math.min(500, until - Date.now()));
+      const id: number = await SppChannel.awaitLate(Math.min(500, until - Date.now()), this.cancelled);
       if (id === -2) {
         continue;
       }
@@ -292,7 +322,9 @@ export class LinkConnector {
         Logger.info(MODULE, `CONNECT_HUNG_FAILED 挂起的请求 ${Date.now() - startedAt}ms 后以失败返回，继续重试`);
         return null;
       }
-      Logger.info(MODULE, `CONNECT_HUNG_ADOPTED 挂起的请求 ${Date.now() - startedAt}ms 后迟到成功，直接使用`);
+      const secure: boolean = SppChannel.hungSecure();
+      Logger.info(MODULE, `CONNECT_HUNG_ADOPTED 挂起的请求 ${Date.now() - startedAt}ms 后迟到成功 ` +
+        `secure=${secure}，直接使用`);
       try {
         return await this.listen(id, secure);
       } catch (error) {

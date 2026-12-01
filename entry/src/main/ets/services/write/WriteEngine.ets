@@ -212,9 +212,10 @@ export class WriteEngine {
     return WriteEngine.writingToneId;
   }
 
-  /** 用户取消当前操作：等待中的回执立刻以取消结束 */
+  /** 用户取消当前操作：等待中的回执与挂起等待立刻以取消结束 */
   static cancelActive(): void {
     WriteEngine.cancelRequested = true;
+    SppChannel.wakeLateWaiter();
     const session: MbbSession | null = WriteEngine.active;
     if (session !== null) {
       session.cancel();

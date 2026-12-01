@@ -3,6 +3,12 @@ import { ByteUtils } from '../main/ets/common/utils/ByteUtils';
 import { MbbProtocol } from '../main/ets/services/bluetooth/MbbProtocol';
 import { AckTimeoutError, CancelledError, ToneError, ToneErrorReason } from '../main/ets/services/bluetooth/ToneTypes';
 import { PacketInbox } from '../main/ets/services/write/PacketInbox';
+import {
+  ConnectTicket,
+  GATE_BUSY_TAG,
+  GATE_HUNG_TAG,
+  SppConnectGate
+} from '../main/ets/services/write/SppConnectGate';
 import { SppErrors } from '../main/ets/services/write/SppErrors';
 import { PackageBuilder, ToneUploader } from '../main/ets/services/write/ToneUploader';
 import { UploadPort, UploadReport, UploadTiming } from '../main/ets/services/write/WriteTypes';
@@ -305,6 +311,174 @@ export default function writeEngineTest() {
       }
       expect(timedOut).assertTrue();
       done();
+    });
+  });
+
+  describe('SppConnectGate', () => {
+    it('blocks_concurrent_acquire_and_ignores_stale_late_callback', 0, () => {
+      const gate: SppConnectGate = new SppConnectGate();
+      const first: ConnectTicket = gate.acquire();
+      expect(gate.isInFlight()).assertTrue();
+
+      let busyTag: boolean = false;
+      try {
+        gate.acquire();
+      } catch (error) {
+        busyTag = (error as ToneError).diagnostic.indexOf(GATE_BUSY_TAG) === 0;
+      }
+      expect(busyTag).assertTrue();
+
+      gate.onTimeout(first.seq, true);
+      expect(gate.isInFlight()).assertFalse();
+      expect(gate.isHung()).assertTrue();
+      expect(gate.hungSecure()).assertTrue();
+      expect(gate.pendingCount()).assertEqual(1);
+
+      // 等满等待窗前再次申请直接被 GATE_HUNG 拦截
+      let hungTag: boolean = false;
+      try {
+        gate.acquire();
+      } catch (error) {
+        hungTag = (error as ToneError).diagnostic.indexOf(GATE_HUNG_TAG) === 0;
+      }
+      expect(hungTag).assertTrue();
+
+      // 等满窗口放行探测，再起第二条请求且正在飞：此时 first(仍是 hungSeq) 迟到回来只清 hungOpen，绝不能误清 second 的 inFlight
+      gate.armProbe();
+      const second: ConnectTicket = gate.acquire();
+      expect(second.probing).assertTrue();
+      expect(gate.isInFlight()).assertTrue();
+
+      const wasLatest: boolean = gate.onLate(first.seq, false);
+      expect(wasLatest).assertTrue();
+      expect(gate.isInFlight()).assertTrue();
+      expect(gate.isHung()).assertFalse();
+      expect(gate.pendingCount()).assertEqual(0);
+
+      gate.onSettled(second.seq, true, false);
+      expect(gate.isInFlight()).assertFalse();
+    });
+
+    it('allows_full_probe_round_so_second_shot_recovers_like_section_17', 0, () => {
+      const gate: SppConnectGate = new SppConnectGate();
+      const first: ConnectTicket = gate.acquire();
+      gate.onTimeout(first.seq, false);
+      expect(gate.hungSecure()).assertFalse();
+
+      // 模拟 waitHungConnect 等满窗口仍无回调 → 抛 STALLED 前 armProbe
+      gate.armProbe();
+      expect(gate.isProbeArmed()).assertTrue();
+
+      // 下一轮重试（17 节 23:44:00）：pending=1 仍在，第一枪被耳机正常拒（-1，非秒拒）
+      const shot1: ConnectTicket = gate.acquire();
+      expect(shot1.probing).assertTrue();
+      gate.onSettled(shot1.seq, false, false);
+      expect(gate.isHung()).assertTrue();
+      // 关键：probeArmed 必须保持为 true，不能被第一枪消费掉
+      expect(gate.isProbeArmed()).assertTrue();
+
+      // 第二枪必须能发出去并成功恢复
+      const shot2: ConnectTicket = gate.acquire();
+      expect(shot2.probing).assertTrue();
+      gate.onSettled(shot2.seq, true, false);
+      expect(gate.isHung()).assertFalse();
+      expect(gate.isProbeArmed()).assertFalse();
+      expect(gate.pendingCount()).assertEqual(1);
+    });
+
+    it('disarms_probe_immediately_on_fast_reject', 0, () => {
+      const gate: SppConnectGate = new SppConnectGate();
+      const first: ConnectTicket = gate.acquire();
+      gate.onTimeout(first.seq, true);
+      gate.armProbe();
+
+      const probe: ConnectTicket = gate.acquire();
+      // 10ms 级 2900099 秒拒：协议栈在拒一切，立刻关闸
+      gate.onSettled(probe.seq, false, true);
+      expect(gate.isProbeArmed()).assertFalse();
+      expect(gate.isHung()).assertTrue();
+
+      let blocked: boolean = false;
+      try {
+        gate.acquire();
+      } catch (error) {
+        blocked = (error as ToneError).diagnostic.indexOf(GATE_HUNG_TAG) === 0;
+      }
+      expect(blocked).assertTrue();
+    });
+
+    it('escalates_to_wedged_after_fast_reject_disarms_probe_and_rearms_from_cold_hung', 0, () => {
+      const gate: SppConnectGate = new SppConnectGate();
+      const first: ConnectTicket = gate.acquire();
+      // 模拟：第一轮超时后未调 armProbe()（例如 waitHungConnect 中途被用户取消），之后新一轮撞上 GATE_HUNG
+      gate.onTimeout(first.seq, true);
+      let firstHung: boolean = false;
+      try {
+        gate.acquire();
+      } catch (error) {
+        firstHung = (error as ToneError).diagnostic.indexOf(GATE_HUNG_TAG) === 0;
+      }
+      expect(firstHung).assertTrue();
+      // 即使此前 wedgedPreviously=true，只要本轮没观测到秒拒，就绝不能直接升级 WEDGED，而是显式 armProbe 再判 STALLED
+      expect(gate.shouldEscalateHung(0, true)).assertFalse();
+      gate.armProbe();
+      expect(gate.isProbeArmed()).assertTrue();
+
+      // 用户点重试：第一枪探测在 10ms 内被 2900099 秒拒 → 立刻关闸并记 fastRejected
+      const probe: ConnectTicket = gate.acquire();
+      gate.onSettled(probe.seq, false, true);
+      expect(gate.isProbeArmed()).assertFalse();
+      expect(gate.wasFastRejected()).assertTrue();
+
+      // 同轮下一枪撞 GATE_HUNG：即使因 1ms 边界导致调用方 fastRejectsSeen=0，也必须能升级成 WEDGED
+      let secondHung: boolean = false;
+      try {
+        gate.acquire();
+      } catch (error) {
+        secondHung = (error as ToneError).diagnostic.indexOf(GATE_HUNG_TAG) === 0;
+      }
+      expect(secondHung).assertTrue();
+      expect(gate.shouldEscalateHung(0, true)).assertTrue();
+    });
+
+    it('never_escalates_cold_hung_even_when_wedged_previously_if_no_fast_reject', 0, () => {
+      const gate: SppConnectGate = new SppConnectGate();
+      const first: ConnectTicket = gate.acquire();
+      gate.onTimeout(first.seq, false);
+      // 场景：首轮在 waitHungConnect 期间被取消（未 armProbe），之前进程又曾有过 STALLED（wedgedSince>0）
+      expect(gate.wasFastRejected()).assertFalse();
+      expect(gate.shouldEscalateHung(0, true)).assertFalse();
+      gate.armProbe();
+      expect(gate.isProbeArmed()).assertTrue();
+      // 下一轮探测可以正常发出（不会被卡死在 STALLED）
+      const retry: ConnectTicket = gate.acquire();
+      expect(retry.probing).assertTrue();
+      gate.onSettled(retry.seq, true, false);
+      expect(gate.isHung()).assertFalse();
+    });
+
+    it('rearms_off_and_updates_hung_secure_on_second_timeout', 0, () => {
+      const gate: SppConnectGate = new SppConnectGate();
+      const first: ConnectTicket = gate.acquire();
+      gate.onTimeout(first.seq, true);
+      gate.armProbe();
+
+      const second: ConnectTicket = gate.acquire();
+      gate.onTimeout(second.seq, false);
+      expect(gate.isHung()).assertTrue();
+      expect(gate.isProbeArmed()).assertFalse();
+      expect(gate.hungSecure()).assertFalse();
+      expect(gate.pendingCount()).assertEqual(2);
+
+      // 更早的 first 迟到回来，不能把 second 的 hungOpen 清掉
+      expect(gate.onLate(first.seq, true)).assertFalse();
+      expect(gate.isHung()).assertTrue();
+      expect(gate.pendingCount()).assertEqual(1);
+
+      // second 回来才清掉 hungOpen
+      expect(gate.onLate(second.seq, true)).assertTrue();
+      expect(gate.isHung()).assertFalse();
+      expect(gate.pendingCount()).assertEqual(0);
     });
   });
 }
