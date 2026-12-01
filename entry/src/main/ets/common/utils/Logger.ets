@@ -60,13 +60,16 @@ export class Logger {
   }
 
   /** 记录异常，自动展开 code / message / stack */
-  public static exception(module: string, context: string, error: object): void {
+  public static exception(module: string, context: string, error: object | undefined | null): void {
     const detail: string = Logger.describeError(error);
     hilog.error(LogTag.DOMAIN, LogTag.TAG, '[%{public}s] %{public}s: %{public}s', module, context, detail);
     Logger.dispatch(LogLevel.ERROR, module, `${context} → ${detail}`);
   }
 
-  private static describeError(error: object): string {
+  private static describeError(error: object | undefined | null): string {
+    if (error === undefined || error === null) {
+      return 'unknown error';
+    }
     const businessError: BusinessError = error as BusinessError;
     const parts: string[] = [];
     const name: string | undefined = businessError.name;

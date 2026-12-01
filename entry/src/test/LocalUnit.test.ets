@@ -8,6 +8,8 @@ import {
   MbbSpec,
   ToneSpec
 } from '../main/ets/common/constants/AppConstants';
+import { RatingService } from '../main/ets/services/RatingService';
+import { RatingState } from '../main/ets/services/SettingsService';
 
 /**
  * 纯逻辑单测（L1）。
@@ -144,6 +146,92 @@ export default function localUnitTest() {
     it('unknown_device', 0, () => {
       const verdict: DeviceVerdict = DeviceSupport.judge('BTFT9999', ['Unknown Buds']);
       expect(verdict.level).assertEqual(DeviceSupportLevel.UNKNOWN);
+    });
+  });
+
+  describe('RatingService', () => {
+    const DAY_MS: number = 24 * 60 * 60 * 1000;
+    const HOUR_MS: number = 60 * 60 * 1000;
+    const NOW: number = 1_700_000_000_000;
+
+    it('cooldown_zero_and_boundary', 0, () => {
+      const base: RatingState = {
+        writeCount: 2,
+        firstUseAt: NOW - 3 * DAY_MS,
+        lastFailAt: 0,
+        nextAskAt: 0
+      };
+      expect(RatingService.shouldAsk(base, NOW)).assertTrue();
+
+      const waiting: RatingState = {
+        writeCount: 2,
+        firstUseAt: NOW - 3 * DAY_MS,
+        lastFailAt: 0,
+        nextAskAt: NOW + 1
+      };
+      expect(RatingService.shouldAsk(waiting, NOW)).assertFalse();
+
+      const due: RatingState = {
+        writeCount: 2,
+        firstUseAt: NOW - 3 * DAY_MS,
+        lastFailAt: 0,
+        nextAskAt: NOW
+      };
+      expect(RatingService.shouldAsk(due, NOW)).assertTrue();
+    });
+
+    it('write_count_boundary', 0, () => {
+      const oneWrite: RatingState = {
+        writeCount: 1,
+        firstUseAt: NOW - 3 * DAY_MS,
+        lastFailAt: 0,
+        nextAskAt: 0
+      };
+      expect(RatingService.shouldAsk(oneWrite, NOW)).assertFalse();
+    });
+
+    it('first_use_72h_boundary', 0, () => {
+      const neverUsed: RatingState = {
+        writeCount: 2,
+        firstUseAt: 0,
+        lastFailAt: 0,
+        nextAskAt: 0
+      };
+      expect(RatingService.shouldAsk(neverUsed, NOW)).assertFalse();
+
+      const oneMsShort: RatingState = {
+        writeCount: 2,
+        firstUseAt: NOW - (3 * DAY_MS - 1),
+        lastFailAt: 0,
+        nextAskAt: 0
+      };
+      expect(RatingService.shouldAsk(oneMsShort, NOW)).assertFalse();
+
+      const exact72h: RatingState = {
+        writeCount: 2,
+        firstUseAt: NOW - 3 * DAY_MS,
+        lastFailAt: 0,
+        nextAskAt: 0
+      };
+      expect(RatingService.shouldAsk(exact72h, NOW)).assertTrue();
+    });
+
+    it('failure_quiet_24h_boundary', 0, () => {
+      const within24h: RatingState = {
+        writeCount: 2,
+        firstUseAt: NOW - 3 * DAY_MS,
+        lastFailAt: NOW - (24 * HOUR_MS - 1),
+        nextAskAt: 0
+      };
+      expect(RatingService.shouldAsk(within24h, NOW)).assertFalse();
+
+      const exact24h: RatingState = {
+        writeCount: 2,
+        firstUseAt: NOW - 3 * DAY_MS,
+        lastFailAt: NOW - 24 * HOUR_MS,
+        nextAskAt: 0
+      };
+      expect(RatingService.shouldAsk(exact24h, NOW)).assertTrue();
     });
   });
 }

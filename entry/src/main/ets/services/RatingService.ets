@@ -9,7 +9,7 @@ const MODULE: string = 'Rating';
 const DAY_MS: number = 24 * 60 * 60 * 1000;
 /** 至少成功写入几次：第一次刚写完，用户还没听到效果，没有说服力 */
 const MIN_WRITES: number = 2;
-/** 距首次使用至少几天：刚装上就弹像在讨要评分 */
+/** 距首次成功写入至少几天（按满 72 小时计，非自然日）：刚装上就弹像在讨要评分 */
 const MIN_DAYS: number = 3;
 /** 串口卡死后多久内不打扰：刚被折腾过，当天别弹，隔天情绪就淡了（见 docs/rating.md 2.2） */
 const FAIL_QUIET_MS: number = 24 * 60 * 60 * 1000;
@@ -59,61 +59,68 @@ export class RatingService {
       return;
     }
     const now: number = Date.now();
-
-    // 1) 还没到下次可问时间：冷却时长由上次结果决定（成功/已评→30天，一年内已评→365天）
-    const nextAskAt: number = SettingsService.getRatingAskedAt();
-    if (nextAskAt > 0 && now < nextAskAt) {
-      Logger.dev(MODULE, `跳过：距下次可问还有 ${RatingService.daysOf(nextAskAt - now)} 天`);
-      return;
-    }
-    // 2) 成功写入次数不够
-    const count: number = SettingsService.getWriteSuccessCount();
-    if (count < MIN_WRITES) {
-      Logger.dev(MODULE, `跳过：成功写入 ${count}/${MIN_WRITES} 次`);
-      return;
-    }
-    // 3) 用得太短
-    const firstUseAt: number = SettingsService.getFirstUseAt();
-    if (firstUseAt === 0 || now - firstUseAt < MIN_DAYS * DAY_MS) {
-      const used: string = firstUseAt === 0 ? '0' : RatingService.daysOf(now - firstUseAt);
-      Logger.dev(MODULE, `跳过：已使用 ${used} 天，需满 ${MIN_DAYS} 天`);
-      return;
-    }
-    // 4) 最近一次串口卡死（要重启才能恢复的那种）
-    const failAt: number = SettingsService.getLastWriteFailureAt();
-    if (failAt > 0 && now - failAt < FAIL_QUIET_MS) {
-      Logger.dev(MODULE, `跳过：${RatingService.hoursOf(now - failAt)} 小时前串口卡死过，` +
-        `需静默 ${FAIL_QUIET_MS / (60 * 60 * 1000)} 小时`);
+    const state: RatingState = SettingsService.snapshotRating();
+    const skip: string | null = RatingService.skipReason(state, now);
+    if (skip !== null) {
+      Logger.dev(MODULE, skip);
       return;
     }
 
     RatingService.asking = true;
-    Logger.dev(MODULE, `条件满足（写入 ${count} 次 / 使用 ${RatingService.daysOf(now - firstUseAt)} 天），拉起系统评分弹窗`);
+    Logger.dev(MODULE, `条件满足（写入 ${state.writeCount} 次 / 使用 ${RatingService.daysOf(now - state.firstUseAt)} 天），拉起系统评分弹窗`);
     try {
       await commentManager.showCommentDialog(context);
       Logger.dev(MODULE, '已拉起系统评分弹窗');
       // 成功弹出：一个月后再问
-      SettingsService.markRatingAsked(now + RETRY_AFTER_SUCCESS_MS);
+      SettingsService.setNextRatingAskAt(now + RETRY_AFTER_SUCCESS_MS);
     } catch (error) {
       const err: BusinessError = error as BusinessError;
       if (err.code === 1021500009) {
         // 一年内已评：按官方硬限制一年后再问
-        SettingsService.markRatingAsked(now + RETRY_AFTER_YEAR_MS);
+        SettingsService.setNextRatingAskAt(now + RETRY_AFTER_YEAR_MS);
         Logger.dev(MODULE, `系统按配额拒绝 code=1021500009（一年内已评），延后一年`);
       } else if (err.code === 1021500007 || err.code === 1021500008) {
         // 当前版本已评 / 次数上限：一个月后再问
-        SettingsService.markRatingAsked(now + RETRY_AFTER_SUCCESS_MS);
+        SettingsService.setNextRatingAskAt(now + RETRY_AFTER_SUCCESS_MS);
         Logger.dev(MODULE, `系统按配额拒绝 code=${err.code}，延后一个月`);
       } else if (TRANSIENT_CODES.indexOf(err.code) >= 0) {
         // 临时故障：3 天后再给一次机会
-        SettingsService.markRatingAsked(now + RETRY_AFTER_TRANSIENT_MS);
+        SettingsService.setNextRatingAskAt(now + RETRY_AFTER_TRANSIENT_MS);
         Logger.dev(MODULE, `评分弹窗未展示 code=${err.code}（临时故障），延后 3 天`);
       } else {
         // 未登录华为账号（006）、参数或 context 异常（004/005）等：重试意义不大，按一个月冷却
-        SettingsService.markRatingAsked(now + RETRY_AFTER_SUCCESS_MS);
+        SettingsService.setNextRatingAskAt(now + RETRY_AFTER_SUCCESS_MS);
         Logger.dev(MODULE, `评分弹窗未展示 code=${err.code} ${err.message}，延后一个月`);
       }
     }
+  }
+
+  /** 纯条件判定（不查进程内 asking、不写日志），便于单测覆盖四个前置条件与边界 */
+  public static shouldAsk(state: RatingState, now: number): boolean {
+    return RatingService.skipReason(state, now) === null;
+  }
+
+  /** 返回第一个未通过条件的原因；全部满足时返回 null */
+  private static skipReason(state: RatingState, now: number): string | null {
+    // 1) 还没到下次可问时间：冷却时长由上次结果决定（成功/已评→30天，一年内已评→365天）
+    if (state.nextAskAt > 0 && now < state.nextAskAt) {
+      return `跳过：距下次可问还有 ${RatingService.daysOf(state.nextAskAt - now)} 天`;
+    }
+    // 2) 成功写入次数不够
+    if (state.writeCount < MIN_WRITES) {
+      return `跳过：成功写入 ${state.writeCount}/${MIN_WRITES} 次`;
+    }
+    // 3) 用得太短（满 72 小时）
+    if (state.firstUseAt === 0 || now - state.firstUseAt < MIN_DAYS * DAY_MS) {
+      const used: string = state.firstUseAt === 0 ? '0' : RatingService.daysOf(now - state.firstUseAt);
+      return `跳过：已使用 ${used} 天，需满 ${MIN_DAYS} 天`;
+    }
+    // 4) 最近一次串口卡死（要重启才能恢复的那种）
+    if (state.lastFailAt > 0 && now - state.lastFailAt < FAIL_QUIET_MS) {
+      return `跳过：${RatingService.hoursOf(now - state.lastFailAt)} 小时前串口卡死过，` +
+        `需静默 ${FAIL_QUIET_MS / (60 * 60 * 1000)} 小时`;
+    }
+    return null;
   }
 
   /** 毫秒差换成天数，日志里可读一些（保留一位小数） */
@@ -136,7 +143,7 @@ export class RatingService {
     const backup: RatingState = SettingsService.snapshotRating();
     SettingsService.seedRatingSatisfied();
     RatingService.asking = false;
-    Logger.dev(MODULE, '测试：已模拟为「写入 2 次 / 3 天前开始使用 / 无失败 / 从未请求」');
+    Logger.dev(MODULE, '测试：已模拟为「写入 2 次 / 72 小时前开始使用 / 无失败 / 从未请求」');
     try {
       await RatingService.maybeAskAfterWrite(context);
     } finally {

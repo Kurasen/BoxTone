@@ -452,10 +452,10 @@ export class AppStorageKey {
   static readonly KEY_WRITE_SUCCESS_COUNT: string = 'write_success_count';
   /** 首次成功写入的时间戳：用来判断「用了一段时间」而不是刚装上就来要评分 */
   static readonly KEY_FIRST_USE_AT: string = 'first_use_at';
-  /** 最近一次写入失败的时间戳：刚失败过的用户不打扰 */
+  /** 最近一次串口卡死（WEDGED / STALLED）的时间戳：24 小时内不打扰 */
   static readonly KEY_LAST_WRITE_FAIL_AT: string = 'last_write_fail_at';
-  /** 上次请求应用评分的时间戳：90 天内不重复请求 */
-  static readonly KEY_RATING_ASKED_AT: string = 'rating_asked_at';
+  /** 下次最早可请求应用评分的时间戳（0 表示从未请求过；底层键名沿用旧值以兼容已安装版本） */
+  static readonly KEY_RATING_NEXT_ASK_AT: string = 'rating_asked_at';
   /** 调试：写后间隔覆盖（毫秒），0 = 默认。只在 debug 包读取 */
   static readonly KEY_DEBUG_FLASH_GAP: string = 'debug_flash_gap_ms';
   /**

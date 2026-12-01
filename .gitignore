@@ -12,6 +12,7 @@
 /.appanalyzer
 /.codegenie
 /.workbuddy
+/.workbuddy-ai/
 # 发布签名材料：密钥库、证书、profile 和密码都不入库
 /signing
 .tmp_cert.pem

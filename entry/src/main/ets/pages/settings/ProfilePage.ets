@@ -69,7 +69,7 @@ export struct ProfilePage {
   /**
    * 连点版本号 3 次进入评分测试。
    *
-   * 评分的四个前置条件（写入 2 次、使用 3 天、近 7 天无失败、冷却间隔）在本地没法自然凑齐，
+   * 评分的四个前置条件（写入 2 次、使用满 72 小时、24 小时内无串口卡死、冷却间隔）在本地没法自然凑齐，
    * 这里把条件模拟成「刚好满足」后走完整正式判断，验证系统弹窗本身是否正常。
    */
   private onVersionTap(): void {
@@ -155,7 +155,10 @@ export struct ProfilePage {
         value: I18n.t('profile.ratingTestGo'),
         action: (): void => {
           RatingService.simulateSatisfied(
-            this.getUIContext().getHostContext() as common.UIAbilityContext);
+            this.getUIContext().getHostContext() as common.UIAbilityContext)
+            .catch((error: BusinessError) => {
+              Logger.exception(MODULE, '评分测试异常', error);
+            });
         }
       }
     });

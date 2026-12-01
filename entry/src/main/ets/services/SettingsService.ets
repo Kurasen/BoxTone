@@ -27,7 +27,7 @@ export interface RatingState {
   writeCount: number;
   firstUseAt: number;
   lastFailAt: number;
-  askedAt: number;
+  nextAskAt: number;
 }
 
 /** 一台耳机的沉降/冷却快照：绝对时间戳，`savedAt` 只用于日志与诊断 */
@@ -217,16 +217,15 @@ export class SettingsService {
   }
 
   /** 「下次最早可再问」的时间戳：0 表示从未请求过 */
-  public static getRatingAskedAt(): number {
-    return SettingsService.getNumber(AppStorageKey.KEY_RATING_ASKED_AT, 0);
+  public static getNextRatingAskAt(): number {
+    return SettingsService.getNumber(AppStorageKey.KEY_RATING_NEXT_ASK_AT, 0);
   }
 
   /**
-   * 记下「下次最早可再问」的时间戳。
-   * 传绝对时间戳则按它记（由上次弹窗结果决定冷却时长）；不传则记当前时间。
+   * 记下「下次最早可再问」的时间戳（由上次弹窗结果决定冷却时长）。
    */
-  public static markRatingAsked(at?: number): void {
-    SettingsService.put(AppStorageKey.KEY_RATING_ASKED_AT, at !== undefined ? at : Date.now());
+  public static setNextRatingAskAt(nextAskAt: number): void {
+    SettingsService.put(AppStorageKey.KEY_RATING_NEXT_ASK_AT, nextAskAt);
   }
 
   public static snapshotRating(): RatingState {
@@ -234,7 +233,7 @@ export class SettingsService {
       writeCount: SettingsService.getWriteSuccessCount(),
       firstUseAt: SettingsService.getFirstUseAt(),
       lastFailAt: SettingsService.getLastWriteFailureAt(),
-      askedAt: SettingsService.getRatingAskedAt()
+      nextAskAt: SettingsService.getNextRatingAskAt()
     };
     return state;
   }
@@ -243,7 +242,7 @@ export class SettingsService {
     SettingsService.put(AppStorageKey.KEY_WRITE_SUCCESS_COUNT, state.writeCount);
     SettingsService.put(AppStorageKey.KEY_FIRST_USE_AT, state.firstUseAt);
     SettingsService.put(AppStorageKey.KEY_LAST_WRITE_FAIL_AT, state.lastFailAt);
-    SettingsService.put(AppStorageKey.KEY_RATING_ASKED_AT, state.askedAt);
+    SettingsService.put(AppStorageKey.KEY_RATING_NEXT_ASK_AT, state.nextAskAt);
   }
 
   /**
@@ -255,7 +254,7 @@ export class SettingsService {
     SettingsService.put(AppStorageKey.KEY_WRITE_SUCCESS_COUNT, 2);
     SettingsService.put(AppStorageKey.KEY_FIRST_USE_AT, threeDaysAgo);
     SettingsService.put(AppStorageKey.KEY_LAST_WRITE_FAIL_AT, 0);
-    SettingsService.put(AppStorageKey.KEY_RATING_ASKED_AT, 0);
+    SettingsService.put(AppStorageKey.KEY_RATING_NEXT_ASK_AT, 0);
   }
 
   private static getNumber(key: string, fallback: number): number {
