@@ -182,9 +182,11 @@ do_test() {
   fi
   local result="entry/.test/default/intermediates/test/coverage_data/test_result.txt"
   local summary=""
-  [[ -f "$result" ]] && summary=$(tail -1 "$result" | tr -d '\r')
-  if ! echo "$summary" | grep -qE "^Tests run: [1-9][0-9]*, Failure: 0, Error: 0"; then
-    die "单测结果异常（未找到全绿汇总）：${summary:-缺失 $result}"
+  if [[ -f "$result" ]]; then
+    summary=$(tr -d '\r' < "$result" | grep -E "^Tests run: [1-9][0-9]*, Failure: 0, Error: 0" | tail -1 || true)
+  fi
+  if [[ -z "$summary" ]]; then
+    die "单测结果异常（未找到全绿汇总）"
     [[ -f "$result" ]] && tail -5 "$result"
     return 1
   fi

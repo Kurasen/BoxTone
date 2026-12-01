@@ -27,6 +27,11 @@ const RETRY_AFTER_YEAR_MS: number = 365 * DAY_MS;
 const RETRY_AFTER_TRANSIENT_MS: number = 3 * DAY_MS;
 const TRANSIENT_CODES: number[] = [1021500001, 1021500002, 1021500003];
 
+interface CooldownPolicy {
+  ms: number;
+  tag: string;
+}
+
 /**
  * 应用评分。
  *
@@ -77,39 +82,35 @@ export class RatingService {
       const err: BusinessError = error as BusinessError;
       const code: number = err !== undefined && err !== null && err.code !== undefined ? err.code : 0;
       const message: string = err !== undefined && err !== null && err.message !== undefined ? err.message : '';
-      const cooldownMs: number = RatingService.cooldownFor(code);
-      SettingsService.setNextRatingAskAt(now + cooldownMs);
-      Logger.dev(MODULE, `评分弹窗未展示 code=${code}（${RatingService.cooldownTag(code)}）${message}，` +
-        `延后 ${cooldownMs / DAY_MS} 天`);
+      const policy: CooldownPolicy = RatingService.cooldownPolicy(code);
+      SettingsService.setNextRatingAskAt(now + policy.ms);
+      Logger.dev(MODULE, `评分弹窗未展示 code=${code}（${policy.tag}）${message}，延后 ${policy.ms / DAY_MS} 天`);
     }
   }
 
   /** 根据系统评分弹窗返回码决定下次可再问的冷却时长（毫秒） */
   public static cooldownFor(code: number): number {
+    return RatingService.cooldownPolicy(code).ms;
+  }
+
+  /** 冷却时长与日志标签共用同一张错误码映射，避免后续只改一处导致不一致 */
+  private static cooldownPolicy(code: number): CooldownPolicy {
     if (code === 1021500009) {
       // 一年内已评：按官方硬限制一年后再问
-      return RETRY_AFTER_YEAR_MS;
+      return { ms: RETRY_AFTER_YEAR_MS, tag: '一年内已评' };
+    }
+    if (code === 1021500007 || code === 1021500008) {
+      return { ms: RETRY_AFTER_SUCCESS_MS, tag: '本版本已评或次数上限' };
     }
     if (TRANSIENT_CODES.indexOf(code) >= 0) {
       // 临时故障：3 天后再给一次机会
-      return RETRY_AFTER_TRANSIENT_MS;
+      return { ms: RETRY_AFTER_TRANSIENT_MS, tag: '临时故障' };
     }
-    // 1021500007 本版本已评 / 1021500008 次数上限 / 1021500006 未登录华为账号 / 其余：一个月后再问
-    return RETRY_AFTER_SUCCESS_MS;
-  }
-
-  /** 返回码对应的简短原因标签，便于线上日志自解释 */
-  private static cooldownTag(code: number): string {
-    if (code === 1021500009) {
-      return '一年内已评';
-    }
-    if (code === 1021500007 || code === 1021500008) {
-      return '本版本已评或次数上限';
-    }
-    if (TRANSIENT_CODES.indexOf(code) >= 0) {
-      return '临时故障';
-    }
-    return code === 1021500006 ? '未登录华为账号' : '其他错误';
+    // 未登录华为账号（006）或其他错误：重试意义不大，按一个月冷却
+    return {
+      ms: RETRY_AFTER_SUCCESS_MS,
+      tag: code === 1021500006 ? '未登录华为账号' : '其他错误'
+    };
   }
 
   /** 校验四个前置条件：全部满足返回 null，否则返回首个未通过原因（生产与单测共用同一入口） */
