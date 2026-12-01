@@ -176,12 +176,19 @@ do_test() {
   need_build_tools
   info "运行本地单元测试"
   local start=$SECONDS
-  if "$NODE" "$HVIGOR" --mode module -p module=entry@default -p buildMode=test test --no-daemon; then
-    ok "单测通过，用时 $((SECONDS - start))s"
-  else
+  if ! "$NODE" "$HVIGOR" --mode module -p module=entry@default test --no-daemon; then
     die "单测失败"
     return 1
   fi
+  local result="entry/.test/default/intermediates/test/coverage_data/test_result.txt"
+  local summary=""
+  [[ -f "$result" ]] && summary=$(tail -1 "$result" | tr -d '\r')
+  if ! echo "$summary" | grep -qE "^Tests run: [1-9][0-9]*, Failure: 0, Error: 0"; then
+    die "单测结果异常（未找到全绿汇总）：${summary:-缺失 $result}"
+    [[ -f "$result" ]] && tail -5 "$result"
+    return 1
+  fi
+  ok "单测通过（${summary}），用时 $((SECONDS - start))s"
 }
 
 do_install() {

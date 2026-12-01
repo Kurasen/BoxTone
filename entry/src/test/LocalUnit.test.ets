@@ -182,6 +182,15 @@ export default function localUnitTest() {
     });
 
     it('write_count_boundary', 0, () => {
+      const zeroWrite: RatingState = {
+        writeCount: 0,
+        firstUseAt: NOW - 3 * DAY_MS,
+        lastFailAt: 0,
+        nextAskAt: 0
+      };
+      const zeroReason: string | null = RatingService.skipReason(zeroWrite, NOW);
+      expect(zeroReason !== null && zeroReason.indexOf('成功写入') >= 0).assertTrue();
+
       const oneWrite: RatingState = {
         writeCount: 1,
         firstUseAt: NOW - 3 * DAY_MS,
@@ -190,6 +199,36 @@ export default function localUnitTest() {
       };
       const reason: string | null = RatingService.skipReason(oneWrite, NOW);
       expect(reason !== null && reason.indexOf('成功写入') >= 0).assertTrue();
+    });
+
+    it('condition_priority_order', 0, () => {
+      // 四个条件同时不满足时，必须按 冷却 → 次数 → 时长 → 失败 顺序命中第一条
+      const allFail: RatingState = {
+        writeCount: 0,
+        firstUseAt: 0,
+        lastFailAt: NOW - 1000,
+        nextAskAt: NOW + 1000
+      };
+      const r1: string | null = RatingService.skipReason(allFail, NOW);
+      expect(r1 !== null && r1.indexOf('下次可问') >= 0).assertTrue();
+
+      const fail234: RatingState = {
+        writeCount: 1,
+        firstUseAt: 0,
+        lastFailAt: NOW - 1000,
+        nextAskAt: 0
+      };
+      const r2: string | null = RatingService.skipReason(fail234, NOW);
+      expect(r2 !== null && r2.indexOf('成功写入') >= 0).assertTrue();
+
+      const fail34: RatingState = {
+        writeCount: 2,
+        firstUseAt: 0,
+        lastFailAt: NOW - 1000,
+        nextAskAt: 0
+      };
+      const r3: string | null = RatingService.skipReason(fail34, NOW);
+      expect(r3 !== null && r3.indexOf('需满') >= 0).assertTrue();
     });
 
     it('first_use_72h_boundary', 0, () => {
