@@ -365,7 +365,11 @@ connect():
 闸门放 `SppChannel.connect` 入口而不是 `LinkConnector`：绕过它的入口不止一个（用户重试、
 回滚 `rollback`、命令类 `userCommand`），放最底层才不会漏。
 
-### 7.2 `applyOnly` 的 finally 时序（真 bug）
+### 7.2 `applyOnly` 的 finally 时序（真 bug，但命中率低）
+
+影响面先说清：只有「传输前未确认预选、写完补发选中时串口刚好断」才会走到 `applyOnly`
+（`DATA_WRITTEN`）。13.3 节记录现网所有写入都是 `TONE_ALREADY_SELECTED`，也就是说**这条路径目前
+一例真实样本都没有**——所以它是真 bug，但不是当前卡死的主因，修它主要是避免留下"改一处漏一处"。
 
 ```ts
 } catch (error) {
@@ -384,7 +388,7 @@ connect():
   问题就在于 `settleUntil` 还是 0——保活和建链一起踩在了擦写期上。
 - `applyOnly` 不维护 `WriteEngine.active`，这段期间无法取消（`WriteEngine.ets` 只在 284、452 两处赋值）。
 
-**改法（四步都要）：**
+**改法（六步都要）：**
 
 1. 进入 `applyOnly` 前先收尾本轮会话：把 `endUpload` 的沉降记上、`active` 置空、交还会话。
    建议抽 `finalizeRound()` 并在 `finally` 里用标志防重复执行——否则 `return await` 之后 finally 还会再跑一遍。
@@ -393,18 +397,69 @@ connect():
    `!isOpen() || settleLeft() > 0` 时才关；`query` / `confirmCustom` **超时**时 socket 往往仍
    `isOpen()`、沉降期又是 0，这条半死会话会被当成「可留热连接」塞进池子，下一条写入直接撞上去
    （13 节的 2901054）。catch 路径同样要关。
-4. **界面要给等待文案。** 修好第 1 步之后，`applyOnly` 会老老实实等约 25 秒沉降期，而此刻弹窗停在
-   `WriteStep.APPLY`（97%），`WriteTask.isCancellable()` 对 APPLY 返回 false——用户看到的是一个
-   不动的 97% 且没有取消按钮。`applyOnly` 现在给 `openSession` 传的是 `gate = null`，所以一个字都不显示。
-   改为把真实 gate 传进去，用 `emit(0.97, '等待耳机完成写入（约 N 秒）')`——**不要带 step 参数**，
-   保持 APPLY 阶段，这样取消仍然是关的（数据已写入，这时取消只会留个半成品）。
+4. **`catch` 不能无条件 `throw original`。** 这段最长要等 25 秒沉降再重连，期间可能合盖
+   （`UNREACHABLE`）、卡死（`WEDGED`/`STALLED`）。这些结局各有各的引导，退化成
+   `DATA_WRITTEN` 的原始错误码，用户就看不到该做什么了。对这三种 reason 优先上报新错误，其余回退 `original`。
+5. **落盘要用 `flushSync()`。** `preferences.flush()` 返回 Promise，原来既没 await 也没 catch，
+   等于挂着一个未处理的 rejection；而第 4 节「点击 → 落盘 → restartApp」是紧接着执行的
+   （`restartApp` 不走 onDestroy），异步刷盘可能来不及。`flushSync` 从 API 14 起提供，兼容 23 可用。
+
+6. **界面要给等待文案，但不能直接把 gate 传进去。**
+   修好第 1 步之后 `applyOnly` 会等约 25 秒沉降期，而弹窗停在 `WriteStep.APPLY`（97%），
+   `WriteTask.isCancellable()` 对 APPLY 返回 false——用户看到一个不动的 97% 且没有取消按钮。
+   `applyOnly` 现在给 `openSession` 传的是 `gate = null`，所以一个字都不显示。
+
+   **别想着「把真实 gate 传进去就好」**：`openSession` 里的 `waitDeviceReady` 是按
+   `gate.emit(0.02, ..., WriteStep.WAIT)` 上报的，直接传会让界面三处倒退——
+
+   | 位置 | 现象 |
+   |:--|:--|
+   | `WritePanel.showPercent()` | WAIT 不在 `TRANSFER/FLASH/APPLY` 里 → 97% 进度条整条消失 |
+   | `WritePanel.currentStep()` | APPLY 是第 2 步，WAIT 落到 default 第 0 步 → 步骤条倒退 |
+   | `WritePanel.headline()` | 「正在应用」退回「正在连接耳机」 |
+
+   而且 `openSession` 在 `waitDeviceReady` **之前**还有一次 `gate.emit(0.02, stageReconnect)`，
+   所以「包一层 gate 只改文案」也挡不住那一次——它会在 97% 上先闪一句「重新连接耳机」。
+
+   正确做法：给 `openSession` 加一个可选参数，**回调返回 void，文案由 applyOnly 自己发**：
+
+   ```ts
+   onWait?: (kind: string, leftMs: number) => void
+   ```
+
+   传了就**不调用 gate**、改为回调；`applyOnly` 传 `gate = null` + 这个回调：
+
+   - `kind === WAIT_SETTLE` → `outerGate.emit(0.97, I18n.f('write.stageWaitFlashForApply', [秒]), APPLY)`
+   - `kind === WAIT_COOLDOWN` → `outerGate.emit(0.97, I18n.t('write.stageWaitReady'), APPLY)`
+   - **`leftMs <= 0` 当作「等待结束」的通知**：`openSession` 在 `onWaited(waited)` 之后补一次
+     `onWait(WAIT_SETTLE, 0)`，applyOnly 收到就切回 `I18n.t('write.stageApplyOnly')`（「重新连接以应用音效」）。
+     不补这一下的话，等完 25 秒后进入 `freshConnector.open()` 的那 3 秒里，副标题会停在「约 1 秒」。
+
+   `runWrite` 不传这两个参数，行为完全不变。
+
+   两个实现细节：
+   - `ProgressGate.emit` 的单调保护不会吞掉文案更新：`bounded <= shown` 时只要 `stageChanged`
+     就放行并把进度按回 `shown`，所以固定 0.97 + 每秒变文案能正常刷出来；`step` 省略时
+     `WriteStep.of(0.97)` 正好也回 APPLY。
+   - `waitDeviceReady` 的 notice 只在 `settling > 0` 时触发。沉降为 0 时回调不会被调用，
+     保持原来的「重新连接以应用音效」即可，不要显示「冷却中 0 秒」。
+
+   **`settleWait` 在 applyOnly 内部累加即可，不用改签名**：`return await applyOnly(...)` 之后
+   `runWrite` 不再读取那个变量（唯一的读者是 `fillOutcome`，就在 applyOnly 里）。所以：
+
+   ```ts
+   let totalWait: number = settleWait;                      // applyOnly 入参
+   // openSession 的 onWaited 指向新闭包
+   (ms: number): void => { totalWait += ms; };
+   WriteEngine.fillOutcome(outcome, session, deviceId, startedAt, totalWait);
+   ```
 
 ### 7.3 观测与待验证项（证据偏薄，不急着改）
 
 | 项 | 结论 |
 |:--|:--|
 | `AudioLink.restore()` 的 500ms 窗口 | 确有 `sleep(500)`，之后 `release()` 还有 `AUDIO_DROP_WAIT_MS` + `AUDIO_SETTLE_MS=1000`。建议 500→1200ms 做 A/B（各 10 次看挂起率），不直接改 |
-| **HFP 状态没纳入 `waitDrop`** | `AudioLink` 只查 A2DP（`a2dpStateOf`），而 `disconnectAllowedProfiles` 断的是全部 profile。若 A2DP 掉了但 HFP 还在拆链，ACL 仍活着，此时发 `sppConnect` 可能就是挂起的原因。**唯一还没排除的机制性猜想**：用 `hfp.createHfpAgProfile()`（API 10 起）把 HFP 状态打进 `AUDIO_RELEASE` 日志，再复现一次；成立的话 `waitDrop` 要等两个 profile 都掉 |
+| **HFP 状态没纳入 `waitDrop`** | `AudioLink` 只查 A2DP（`a2dpStateOf`），而 `disconnectAllowedProfiles` 断的是全部 profile。若 A2DP 掉了但 HFP 还在拆链，ACL 仍活着，此时发 `sppConnect` 可能就是挂起的原因。**唯一还没排除的机制性猜想**：用 `hfp.createHfpAgProfile().getConnectionState(address)` 把 HFP 原始状态（0 断开 / 1 连接中 / 2 已连接 / 3 断开中，异常 -1）打进 `AUDIO_STATE`、`AUDIO_LINK_RELEASED`、`AUDIO_LINK_KEPT` 三处日志再复现——**别把 1/3 折叠成 -1**，否则日志里分不出「正在拆链」和「查不到」。成立的话 `waitDrop` 要等两个 profile 都掉 |
 | **订阅 `continuousTaskCancel`(@15) / `continuousTaskSuspend`(@20)** | 两个事件在 23 上都能用。订阅**只能给观测**（把 `suspendReason` 记进日志与反馈），不能防御。挂起原因里 `SYSTEM_SUSPEND_BLUETOOTH_NOT_USED = 9` 是 **@since 20**，可以直接引用；`SYSTEM_SUSPEND_BLUETOOTH_DATA_NOT_EXIST = 14` 是 **@since 26.0.0**，而 `compatibleSdkVersion = 6.1.0(23)`——**日志里只记数值，不要引用这个枚举名**，否则低版本设备上会踩版本校验。语义上 14 就是「BLUETOOTH_INTERACTION 长时任务一段时间没有数据流」，冷却等待的 25 秒恰好没有流量，有被挂起的可能，得靠订阅实测；但不要因此把长时任务整个延后（见第 5 节末） |
 | 用 `socket.isConnected` 预检半死 socket | 半死链路（连上不开口）它照样返回 true，现有 `rxCount` / `probeAlive` 才是有效判据，不要替换 |
 
