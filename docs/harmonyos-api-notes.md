@@ -1,7 +1,7 @@
 # 鸿蒙接口速查（盒音工坊）
 
-> 只收这个项目实际用到的接口：怎么用、从哪个版本开始有、有什么限制、我们踩过的坑。
-> 起始版本取自本地 SDK 的 `.d.ts` 注释（`D:\App\DevEco Studio\sdk\default`），坑来自项目代码注释和真机调试记录。
+> **状态核验**：`verified_at: 2026-12-08` · `verified_sdk: API 26.0.0`（`D:\App\DevEco Studio\sdk\default`）
+> 只收这个项目实际用到的接口：怎么用、从哪个版本开始有、有什么限制、我们踩过的坑；**若与本地 SDK `.d.ts` 或现行源码冲突，以 SDK/源码为准并同步更新本文**。
 >
 > 项目版本：`compatibleSdkVersion` = **6.1.0(23)**，`targetSdkVersion` = **26.0.0**。
 > 凡是起始版本高于 23 的接口，在 23～25 的设备上调用会失败，必须 `try/catch` 或判断能力后再用。
@@ -153,7 +153,7 @@ const options: socket.SppOptions = {
 - FreeClip 2 等机型多数只接受**非加密通道**，`secure: true` 经常直接返回 -1。项目会优先用上次成功的取值，其余取值作为兜底。加密通道传大包还会被耳机掐断。
 - 耳机串口**静默约 4 秒就会被收掉**，要用定时器发保活包（`services/write/MbbSession.ets` 的 `keepAliveTimer`）。
 - `getMaxTransmitDataSize` 查询失败或返回值小于 256 时，退回默认分片 `MbbSpec.SPP_WRITE_CHUNK`；正常情况下取 `min(max, 8192)`。协议栈拒收过大的包时，自动降级为逐帧写。
-- 双耳放回盒里、手机没有任何播放时，系统仍可能把 A2DP 报成"已连接"。这时 `disconnectAllowedProfiles` 常返回 **2900099**（这条连接不是本应用发起的）。**不能当致命错误。**
+- 双耳放回盒里、手机没有任何播放时，系统仍可能把 A2DP 报成"已连接"。**按最新文档规则（`disconnectAllowedProfiles` @since 26.0.0），非系统应用必须与 `connectAllowedProfiles` 配合使用**，直接调用会返回 **2900099**，且仅允许断开 A2DP 和 HFP。
   - 解法：先 `connectAllowedProfiles` 把连接"认领"到本应用名下，等约 250ms，再 `disconnectAllowedProfiles` 就能断开。
   - 擦写期间不要认领，因为认领本身会建立音频连接。
 - 鸿蒙侧 SPP 实测约 23KB/s。单条音效超过约 106KB 后，耳机在擦写阶段会失去响应，所以音效上限定为 2.8 秒。详见 `docs/write-duration-gap.md`。
@@ -184,11 +184,12 @@ const options: socket.SppOptions = {
 | 接口 | 起始版本 | 说明 |
 |:--|:--|:--|
 | `manager.isNearLinkSupported()`（`@hms.nearlink.manager`） | 6.1.0(23) | 设备是否支持星闪 |
-| `nearlinkConstant.ConnectionState` / `DeviceClass` | — | 连接状态、设备类型 |
+| `manager.on('connectionStateChange' / 'acbStateChange')` | 5.0.1(13) / 5.1.0(18) | 系统侧连接与逻辑链路 ACB 变更回调 |
+| `ssap` / `dataTransfer`（`@hms.nearlink.*`） | 5.0.1(13) / 5.1.0(18) | 开放了类 GATT 交互与端口式数传 API（需设备端匹配 UUID） |
+| `nearlinkConstant.ConnectionState` / `DeviceClass` | 5.0.1(13) | 连接状态、设备类型 |
 
-- 只用来**识别**连接状态：系统音频走星闪时 A2DP 不再报告已连接，蓝牙侧会误判成"未连接"，要用星闪配对表补上真实状态。
-- 星闪**没有对三方开放的串口通道**，写入盒音仍然只能走经典蓝牙 SPP。星闪连接时应用会提示用户切换。
-- 回到前台、切回设备页时要主动刷新一次：星闪连接变化没有系统回调。
+- 当前项目仅用配对/远端设备查询做**连接识别**：系统音频走星闪时 A2DP 不再报告已连接，蓝牙侧会误判成"未连接"，要用星闪配对表补上真实状态（当前 `NearLinkService` 只监听开关未订阅 `connectionStateChange` / `acbStateChange`，需靠刷新同步）。
+- 华为官方 SDK **已开放** `dataTransfer` / `ssap` 通道 API；但是否能取代经典蓝牙 SPP 写入，取决于耳机固件是否公开对应星闪服务 UUID（在实测确认固件支持前，写入仍走经典蓝牙 SPP）。详情见 [bt-api26-stability-audit.md](bt-api26-stability-audit.md)。
 
 ---
 
@@ -207,8 +208,7 @@ const options: socket.SppOptions = {
   ```
 
   默认是异步回调模式。不设置的话，`QueryInputBuffer`/`QueryOutputBuffer` 一直返回 `AV_ERR_OPERATE_NOT_PERMIT`，表现为"没有解出音频数据"。开启后不能再注册回调。
-- 解码放在 `napi_create_async_work` 里跑，不要阻塞 UI 线程。进度和取消通过全局 `std::atomic` 交换。
-  - 已知问题：取消后马上发起下一次导入时，新任务会清掉取消标志，旧任务可能"复活"继续跑。待改为按任务编号判断取消。
+- 解码放在 `napi_create_async_work` 里跑，不要阻塞 UI 线程。进度和取消通过全局 `std::atomic` 交换（已按单调 `taskId` 隔离取消边界，新任务不会让旧任务复活，见 `audiodec.cpp`）。
 - C++ 侧导出的函数名、返回对象的字段名都是运行时才有的，release 混淆必须保留，见第 10 节。
 
 ---

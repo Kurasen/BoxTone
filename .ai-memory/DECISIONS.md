@@ -2,6 +2,15 @@
 
 > 记录本项目关键架构与技术决策。新决策推翻旧决策时必须立即 `supersede` 或标记 `superseded`。
 
+<!-- entry:start id=dec-20261208-api-26-oom key=arch:bt-nearlink-oom-guard-v2 -->
+## [2026-12-08] `dec-20261208-api-26-oom` | 蓝牙/星闪能力边界（API 26 实核）与附近设备 OOM 防护机制
+- **status**: `active` | **ttl**: `90` | **verified**: `2026-12-08` | **tags**: `bluetooth, nearlink, stability, oom, api26` | **by**: `antigravity` | **supersedes**: `dec-20261206-oom`
+- **星闪与经典蓝牙分工（已对照 SDK 26.0.0 更新）**：`@hms.nearlink.dataTransfer`（5.1.0(18) 起）与 `@hms.nearlink.ssap`（5.0.1(13) 起）已在 SDK 开放数传端口与类 GATT API，且 `@hms.nearlink.manager` 已有 `connectionStateChange`（@since 13）与 `acbStateChange`（@since 18）回调；但当前耳机固件是否开放星闪服务 UUID 尚未实测确认，因此 `NearLinkService` 现仍只识别星闪音频连接（目前仅订阅开关变更、靠刷新同步，待改事件驱动），写入仍走经典蓝牙 SPP。
+- **附近设备扫描隔离（1.2.1 OOM 根因修复）**：`BluetoothService.onDeviceFound` 只接收本应用主动 `startScan → stopScan` 窗口期内的发现结果（上限 `NEARBY_MAX = 50`、`400ms` 合批通知、`cloneSnapshot` 刷新），丢弃系统蓝牙设置页等外部扫描广播（防止虚拟 MAC 失效导致 `DeviceRow` 无限累积至 386MB JS Heap OOM）。
+- **运行时内存监测**：`MemProbe` 驻留全版本（组件挂载计数 `MEM_DUP` 哨兵、`MEM_SAMPLE` 在 debug 每 30s / release 仅在突增 16MB 或超限 50% 时落盘、debug 额外运行 `WeakRef` 5 分钟延迟回收审计）。
+- **依据**：`docs/bt-api26-stability-audit.md`、`docs/harmonyos-api-notes.md`、`docs/stability-oom.md`、`BluetoothService.ets`、`NearLinkService.ets`、`MemProbe.ets`。
+<!-- entry:end id=dec-20261208-api-26-oom -->
+
 <!-- entry:start id=dec-20261206-note-a8f20087 key=arch:rating-and-feedback-boundary -->
 ## [2026-12-06] `dec-20261206-note-a8f20087` | 应用评分策略边界与反馈上报降级方案（已部分被 `dec-20261207-rating-funnel` 替代）
 - **status**: `superseded` | **ttl**: `0` | **verified**: `2026-12-06` | **tags**: `rating, feedback, product-policy` | **by**: `antigravity`
@@ -28,8 +37,8 @@
 <!-- entry:end id=dec-20261206-ui-743c6e84 -->
 
 <!-- entry:start id=dec-20261206-oom key=arch:bt-nearlink-oom-guard -->
-## [2026-12-06] `dec-20261206-oom` | 蓝牙/星闪状态边界与附近设备 OOM 防护机制
-- **status**: `active` | **ttl**: `0` | **verified**: `2026-12-06` | **tags**: `bluetooth, nearlink, stability, oom` | **by**: `antigravity`
+## [2026-12-08] `dec-20261206-oom` | 蓝牙/星闪状态边界与附近设备 OOM 防护机制
+- **status**: `superseded` | **ttl**: `0` | **verified**: `2026-12-06` | **tags**: `bluetooth, nearlink, stability, oom` | **by**: `antigravity` | **superseded_by**: `dec-20261208-api-26-oom` | **reason**: 修正「星闪无开放数据通道/无系统回调」的过时描述，与 SDK 26.0.0 `.d.ts` 及 docs/harmonyos-api-notes.md 对齐
 - **星闪与经典蓝牙分工**：`NearLinkService`（`@hms.nearlink.manager`，API 23+）仅用于补充识别星闪音频连接状态并在 `CaseWriteService.checkLink` 提前拦截提示切换经典蓝牙；星闪无三方开放串口通道，所有写入走经典蓝牙 SPP。因星闪连接变化无系统回调，必须在 `onForeground` 与切到设备页时主动刷新。
 - **附近设备扫描隔离（1.2.1 OOM 根因修复）**：`BluetoothService.onDeviceFound` 只接收本应用主动 `startScan → stopScan` 窗口期内的发现结果（上限 `NEARBY_MAX = 50`、`400ms` 合批通知、`cloneSnapshot` 刷新），丢弃系统蓝牙设置页等外部扫描广播（防止虚拟 MAC 失效导致 `DeviceRow` 无限累积至 386MB JS Heap OOM）。
 - **运行时内存监测**：`MemProbe` 驻留全版本（组件挂载计数 `MEM_DUP` 哨兵、`MEM_SAMPLE` 在 debug 每 30s / release 仅在突增 16MB 或超限 50% 时落盘、debug 额外运行 `WeakRef` 5 分钟延迟回收审计）。

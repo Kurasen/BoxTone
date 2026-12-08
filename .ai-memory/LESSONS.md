@@ -2,6 +2,19 @@
 
 > 记录本项目构建、调试、环境坑点与可复用解法。
 
+<!-- entry:start id=les-20261208-api-26-0-0-1-4-1 key=bt-api26-stability-audit -->
+## [2026-12-08] `les-20261208-api-26-0-0-1-4-1` | API 26.0.0 蓝牙稳定性审计、硬限制与 1.4.1+ 优化方向
+- **status**: `active` | **ttl**: `90` | **verified**: `2026-12-08` | **tags**: `bluetooth, api26, stability, docs` | **by**: `antigravity`
+- **核验基准**：`verified_at=2026-12-08`，`verified_sdk=HarmonyOS API 26.0.0`（`D:\App\DevEco Studio\sdk\default`）+ 华为开发者官网，`baseline=v1.4.0`（`main @ b33e7fa`）。
+- **已确认硬限制**：`@ohos.bluetooth.socket.d.ts` 至今仍无 `sppConnect` 取消或内置超时参数；`childProcessManager` 手机端仍不支持（仅 PC/2in1 与平板，API 26 新增 `isArkChildProcessSupported` 探测）。
+- **值得纳入 `1.4.1+` 的新突破口**：
+  1. `connection.onAclStateChange`（@since 26.0.0）：观察/等待物理 ACL 真正断开，取代释放音频后盲等 `1000ms`（`AUDIO_SETTLE_MS`）；
+  2. `BULK_WRITE`（~7.8KB 整窗写）vs 小包节流写对照实验：华为官方指南警示无间隔大块写入易挤占 RFCOMM/ACL 并牵连其他 Profile；
+  3. `disconnectAllowedProfiles`（@since 26.0.0）官方明确规定非系统应用必须配合 `connectAllowedProfiles` 使用否则必报 `2900099`；
+  4. 落实 `WriteJournal` 自愈、避免 `scheduleAudioRestore` 16s 震荡撞车，以及用 `@hms.nearlink.ssap` 实测耳机星闪端口开放情况。
+- **文档保鲜约定**：`docs/README.md` 与 `AGENTS.md` 已建立 `verified_at` / `verified_sdk` / `expires_when` 规则与 SDK `.d.ts` 最高事实优先级；本条设 `ttl_days: 90`。
+<!-- entry:end id=les-20261208-api-26-0-0-1-4-1 -->
+
 <!-- entry:start id=les-20261207-2900099-release key=fast-reject-transient-and-release-diag -->
 ## [2026-12-07] `les-20261207-2900099-release` | 无挂起 2900099 快拒退避与 release 首枪诊断摘要
 - **status**: `active` | **ttl**: `180` | **verified**: `2026-12-07` | **tags**: `write-engine, bluetooth, spp` | **by**: `antigravity`

@@ -1,8 +1,8 @@
 ---
 project: boxtone
-updated: 2026-12-07
+updated: 2026-12-08
 updated_by: antigravity
-branch: feat/hardening-invariants-pbt
+branch: main
 status: active
 ---
 
@@ -12,45 +12,36 @@ status: active
 
 ## 仓库与环境
 - 路径：`D:/Technology/Code/Harmony/BoxTone`
-- 分支：`feat/hardening-invariants-pbt` | 最新提交：`bd21e0c Update`
-- 最近交接：`antigravity` (2026-12-07)
+- 分支：`main` | 最新提交：`b33e7fa merge: 合入 1.4.0 协议加固、评分漏斗、FAQ 及蓝牙防误判卡死`
+- 最近交接：`antigravity` (2026-12-08)
 
 ## 当前目标
-在真实工程边界内完成状态机/协议不变量验证、热路径与评分漏斗优化，并基于 2026-12-07 真机日志修复无挂起 2900099 早退判 WEDGED 与 release 诊断盲区
+锁定 v1.4.0 线上基线并同步推送远端，建立 API 26 核查审计文档与防过期机制，为 1.4.1+ 蓝牙稳定性实验提供可靠基准
 
 ## 已完成
-- 新建分支 feat/hardening-invariants-pbt 并保持 main 原始提交不动
-- 完成状态机反例修复：SppConnectGate.onSettled 陈旧 seq 守卫、ToneUploader 异常 09 05 早满守卫、audiodec.cpp 按单调 taskId 隔离取消与进度归属
-- 完成编解码与 UI 热路径优化及全量 PBT / BFS 不变量证明与应用评分漏斗/FAQ 页完善
-- 分析 2026-12-07 3 份真机诊断日志并落地 P0+P1：新增 FastRejectPolicy（干净链路 2.5s 可打断退避 + 首次归为可重试 STALLED、二次或脏链路才升 WEDGED）、SppChannel.pendingCount/openCount、AudioLink.releaseSummary() 与 LinkConnector release 级 (S|I)=code/ms 摘要（不含 MAC）
-- 补充 FastRejectPolicy 闭环 BFS（verify-invariants.mjs：377 检查/14 状态 0 违例）、WriteEngine.test.ets 3 条单测/属性测试及 docs/write-recovery.md 状态同步
+- 提交 feat/hardening-invariants-pbt（d00eba9）并合并回 main（b33e7fa），打标 v1.4.0，并已推送至 origin/main、origin/feat/hardening-invariants-pbt 与 v1.4.0
+- 对照 API 26.0.0 SDK .d.ts 与华为官网最新文档完成蓝牙稳定性和硬限制审计：新建 docs/bt-api26-stability-audit.md，更正 docs/harmonyos-api-notes.md 与 .ai-memory/DECISIONS.md（supersede dec-20261206-oom）
+- 建立文档保鲜与失效规则：更新 docs/README.md（verified_at/verified_sdk/expires_when）与 AGENTS.md（SDK .d.ts 优先于 docs/，版本更新为 1.4.0）
 
 ## 进行中 / 未完成
-- 分支 feat/hardening-invariants-pbt 待真机验证（hdc install dist/boxtone-release-debug.hap）并决定是否合入 main
+- 文档更新待在 main 提交（或按需切 1.4.1 分支推进），之后从 main @ v1.4.0 切新分支开展 1.4.1 蓝牙稳定性改造
 
 ## 下一步（接手即做）
-- 真机侧载 dist/boxtone-release-debug.hap 复测 FreeClip 2 连续写入：确认 release 日志出现 rel=... 与 attempts=[(S|I)=code/ms,...]，以及无挂起 2900099 突发时不再在 3.94s 误报不可恢复 WEDGED
-- 审阅 git diff 后决定是否将 feat/hardening-invariants-pbt 合入 main
+- 提交当前文档与记忆更新至 main 并推送 origin（可选）
+- 从 main 切新分支（如 feat/bt-stability-1.4.1）开始实验：onAclStateChange 观测、7.8KB BULK_WRITE vs 小包对比、scheduleAudioRestore 避让、WriteJournal 自愈与星闪 SSAP 实测
 
 ## 阻塞与风险
-- 物理与系统限制不可突破 100x：HarmonyOS 蓝牙 SPP 固定 480B/20ms 且写后擦写沉降需等 POST_FLASH_GAP_MS=25000ms
-- 删除一半代码不可行：当前在不裁撤功能的前提下已完成可控精简与热路径加速
-- FastRejectPolicy 与 release 首枪诊断摘要尚未做实机回归（可用 dist/boxtone-release-debug.hap 侧载复测，以实机 logs 检验 backoff 与 attempts=[] 输出）
+- 物理与系统限制：API 26.0.0 sppConnect 仍无取消/内置超时接口，childProcessManager 手机端仍不支持
+- 1.4.0 线上新版（含 FastRejectPolicy 与 attempts=[]）真机/用户日志待采集，以实测退避挽回率及 :adopt 触发率
 
 ## 关键文件与已验证命令
-- entry/src/main/ets/services/write/FastRejectPolicy.ets
-- entry/src/main/ets/services/write/LinkConnector.ets
-- entry/src/main/ets/services/write/AudioLink.ets
-- entry/src/main/ets/services/write/SppChannel.ets
-- entry/src/main/ets/services/write/WriteSpec.ets
-- entry/src/main/ets/common/i18n/StringsZh.ets
-- entry/src/main/ets/common/i18n/StringsEn.ets
-- docs/write-recovery.md
-- tools/verify-invariants.mjs
-- entry/src/test/WriteEngine.test.ets
+- docs/bt-api26-stability-audit.md
+- docs/harmonyos-api-notes.md
+- docs/README.md
+- AGENTS.md
+- .ai-memory/DECISIONS.md
+- .ai-memory/LESSONS.md
+- git push origin main feat/hardening-invariants-pbt v1.4.0 → 成功（b33e7fa 已同步远端）
 - node tools/verify-logic.mjs → 通过（10/10）
-- node tools/verify-invariants.mjs → 通过（SppConnectGate strict=286/ooo=286 0 违例，LinkConnector 闭环 885 转移/117 状态 0 违例，FastRejectPolicy 闭环 377 检查/14 状态 0 违例）
-- C:\Program Files\Git\bin\bash.exe -lc './tools/check-release.sh static' → 通过
-- C:\Program Files\Git\bin\bash.exe -lc './tools/dev.sh test' → 通过（Tests run: 56, Failure: 0, Error: 0, Pass: 56, Ignore: 0）
-- C:\Program Files\Git\bin\bash.exe -lc './tools/dev.sh build' → 通过（dist/boxtone-debug-debug.hap, 4.4M）
-- C:\Program Files\Git\bin\bash.exe -lc './tools/dev.sh build release debug' → 通过（dist/boxtone-release-debug.hap, 2.4M）
+- node tools/verify-invariants.mjs → 通过
+- ./tools/dev.sh test → 通过（56/56）

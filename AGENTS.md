@@ -10,13 +10,13 @@
 <!-- ai-memory:end -->
 
 ## Source-of-Truth Priority & `docs/` Sync
-- **事实优先级**：**源码与现行校验/测试（如 `entry/src/`、`tools/verify-invariants.mjs`） > `.ai-memory/HANDOFF.md` > `docs/`**；若 `docs/` 与代码实现冲突，一律以代码为准。
-- **防过期约定**：`docs/` 按需查阅、不默认全量注入；修改已文档化模块或合入 `main` 时，同步更新对应 `docs/`，或直接删除过时内容（靠 `git log -p -- docs/<文件名>` 留痕）。
+- **事实优先级**：**本地 DevEco SDK `.d.ts` + 源码与现行校验/测试（如 `entry/src/`、`tools/verify-invariants.mjs`） > `.ai-memory/HANDOFF.md` > `docs/`**；若 `docs/` 与代码实现或本地 SDK 声明冲突，一律以 SDK/代码为准，不得沿用过时文档做技术决策。
+- **防过期约定**：`docs/` 按需查阅、不默认全量注入；引用涉及系统能力或硬限制的文档时先检查顶部 `verified_at` / `verified_sdk` / `expires_when`（见 `docs/README.md`）。修改已文档化模块、升级 SDK 或合入 `main` 时，同步更新/删改对应 `docs/`，并用 `ai-memory` `supersede` 废止旧记忆。
 
 ## Project Overview
 
 - **盒音工坊 · BoxTone** (`com.boxtone.audiokit`): HarmonyOS Stage-mode app for customizing Huawei earbuds charging-case opening tones over classic Bluetooth SPP (MBB `0x09` protocol family).
-- **Versions & SDK**: `AppScope/app.json5` defines `versionName: "1.3.0"` (`versionCode: 1000300`, `README.md` still mentions `v1.2.1`); `build-profile.json5` sets `compatibleSdkVersion: "6.1.0(23)"`, `targetSdkVersion: "26.0.0"`, `runtimeOS: "HarmonyOS"`.
+- **Versions & SDK**: `AppScope/app.json5` defines `versionName: "1.4.0"` (`versionCode: 1000400`); `build-profile.json5` sets `compatibleSdkVersion: "6.1.0(23)"`, `targetSdkVersion: "26.0.0"`, `runtimeOS: "HarmonyOS"`.
 - **Toolchain requirement**: Requires DevEco Studio + HarmonyOS SDK (bottom floating bar uses closed-source `@kit.UIDesignKit`, unavailable in open-source OpenHarmony SDK). ABI is `arm64-v8a` for `release`, and `arm64-v8a` + `x86_64` for `debug`.
 
 ## Directory Structure
