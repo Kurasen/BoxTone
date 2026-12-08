@@ -508,8 +508,7 @@ export struct DevicePage {
             }
           }
           .width('100%')
-        }, (device: BtDevice) =>
-          `${device.deviceId}-${device.name}-${this.isConnected(device) ? 'on' : 'off'}-${this.isSettling(device) ? 's' : ''}`)
+        }, (device: BtDevice) => `${device.deviceId}-${device.name}`)
       }
     }
   }

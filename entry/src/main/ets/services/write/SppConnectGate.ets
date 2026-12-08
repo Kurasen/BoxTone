@@ -102,9 +102,11 @@ export class SppConnectGate {
 
   /** 超时窗口内正常回调 */
   onSettled(seq: number, ok: boolean, fastReject: boolean): void {
-    if (this.inFlightSeq === seq) {
-      this.inFlightSeq = 0;
+    // 非当前飞行请求的陈旧回调不得修改闸门状态（如清除 hungOpen 或撤掉新请求的探针）
+    if (this.inFlightSeq !== seq) {
+      return;
     }
+    this.inFlightSeq = 0;
     if (ok) {
       this.hungOpen = false;
       this.probeArmed = false;

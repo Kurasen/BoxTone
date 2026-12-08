@@ -211,7 +211,7 @@ export class SupportInfo {
   static readonly EMAIL: string = 'kurasen@foxmail.com';
   /** 在线反馈开关：完成联网备案并部署后端后改为 true */
   static readonly FEEDBACK_ONLINE_ENABLED: boolean = false;
-  /** 应用市场详情页链接：用于「五星好评」入口 */
+  /** 应用市场详情页链接：用于评分入口兜底跳转 */
   static readonly APP_GALLERY_URL: string =
     'https://appgallery.huawei.com/app/detail?id=com.boxtone.audiokit&channelId=SHARE&source=appshare';
 }
@@ -225,6 +225,15 @@ export interface ChangelogEntry {
 
 export class Changelog {
   static readonly ENTRIES: ChangelogEntry[] = [
+    {
+      version: 'v1.4.0',
+      noteKey: 'changelog.v140.note',
+      itemKeys: [
+        'changelog.v140.i1',
+        'changelog.v140.i2',
+        'changelog.v140.i3'
+      ]
+    },
     {
       version: 'v1.3.0',
       noteKey: 'changelog.v130.note',
@@ -450,12 +459,14 @@ export class AppStorageKey {
   static readonly KEY_THEME_MODE: string = 'theme_mode';
   /** 累计成功写入次数：应用评分的前置条件之一 */
   static readonly KEY_WRITE_SUCCESS_COUNT: string = 'write_success_count';
-  /** 首次成功写入的时间戳：用来判断「用了一段时间」而不是刚装上就来要评分 */
+  /** 首次成功写入的时间戳：用于被动回访触发的最小间隔保护与诊断 */
   static readonly KEY_FIRST_USE_AT: string = 'first_use_at';
   /** 最近一次串口卡死（WEDGED / STALLED）的时间戳：24 小时内不打扰 */
   static readonly KEY_LAST_WRITE_FAIL_AT: string = 'last_write_fail_at';
   /** 下次最早可请求应用评分的时间戳（0 表示从未请求过；底层键名沿用旧值以兼容已安装版本） */
   static readonly KEY_RATING_NEXT_ASK_AT: string = 'rating_asked_at';
+  /** 历史已成功展示系统评分弹窗的次数（用于首次 3 天、后续 30 天的阶梯冷却） */
+  static readonly KEY_RATING_ASK_COUNT: string = 'rating_ask_count';
   /** 调试：写后间隔覆盖（毫秒），0 = 默认。只在 debug 包读取 */
   static readonly KEY_DEBUG_FLASH_GAP: string = 'debug_flash_gap_ms';
   /**

@@ -52,6 +52,7 @@ export class TaskSnapshot {
   reason: string = '';
   diagnostic: string = '';
   cancelling: boolean = false;
+  confirmed: boolean = true;
 }
 
 /**
@@ -91,6 +92,7 @@ export class WriteTask {
     copy.reason = s.reason;
     copy.diagnostic = s.diagnostic;
     copy.cancelling = s.cancelling;
+    copy.confirmed = s.confirmed;
     return copy;
   }
 
@@ -185,6 +187,7 @@ export class WriteTask {
     s.reason = '';
     s.diagnostic = '';
     s.cancelling = false;
+    s.confirmed = true;
     WriteTask.publish();
     let result: WriteResult;
     try {
@@ -224,7 +227,8 @@ export class WriteTask {
     if (result.ok) {
       s.phase = TaskPhase.DONE;
       s.progress = 100;
-      if (s.kind === TaskKind.TONE) {
+      s.confirmed = result.confirmed !== false;
+      if (s.kind === TaskKind.TONE || s.kind === TaskKind.BUILTIN) {
         SettingsService.recordWriteSuccess();
       }
     } else if (result.reason === WriteReason.CANCELLED) {
@@ -237,8 +241,8 @@ export class WriteTask {
       s.phase = TaskPhase.FAILED;
       const hintKey: string = WriteCode.hintKey(result.code);
       s.hint = hintKey.length > 0 ? I18n.t(hintKey) : '';
-      // 前置检查拦下的不算一次失败写入（例如耳机没连上）
-      if (s.kind === TaskKind.TONE && result.reason !== WriteReason.BLOCKED) {
+      // 前置检查拦下与恢复默认失败不算在定制写入的失败静默里
+      if ((s.kind === TaskKind.TONE || s.kind === TaskKind.BUILTIN) && result.reason !== WriteReason.BLOCKED) {
         // 只有串口卡死类才会真的记下静默时间，其余失败由 SettingsService 自行忽略
         SettingsService.recordWriteFailure(result.reason);
       }

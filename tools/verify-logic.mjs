@@ -24,8 +24,9 @@ const TMP = join(ROOT, '.verify-tmp');
 const SOURCES = [
   'common/utils/ByteUtils.ets',
   'models/ToneModel.ets',
+  'services/bluetooth/ToneTypes.ets',
   'services/SettingsService.ets',
-  'services/ToneSynthesizerService.ets',
+  'services/BuiltinToneCatalog.ets',
   'services/bluetooth/MbbProtocol.ets',
   'services/SelfCheckService.ets'
 ];
@@ -123,10 +124,15 @@ function rewrite(source, target, text) {
     if (spec.endsWith('.ts')) return all;
     return `from '${spec}.ts'`;
   });
-  // ToneModel 只导出类型，必须写成 import type，否则 Node 会当作值去找导出
+  // ToneModel 只导出类型；BuiltinToneCatalog 的 BuiltinTone 是接口，需写成 import type，否则 Node 会当作值去找导出
   out = out.split('\n').map((line) => {
     if (line.startsWith('import {') && /ToneModel\.ts'/.test(line)) {
       return line.replace('import {', 'import type {');
+    }
+    if (line.startsWith('import { BuiltinTone, BuiltinToneCatalog }')) {
+      return line.replace('import { BuiltinTone, BuiltinToneCatalog }',
+        'import { BuiltinToneCatalog }') +
+        "\nimport type { BuiltinTone } from './BuiltinToneCatalog.ts';";
     }
     return line;
   }).join('\n');

@@ -4,6 +4,7 @@ import { Logger } from '../../common/utils/Logger';
 import { CancelledError, TONE_CODE_UNREACHABLE, ToneError, ToneErrorReason } from '../bluetooth/ToneTypes';
 import { AudioGateState, AudioLink, RestoreOutcome } from './AudioLink';
 import { DeviceTimeline } from './DeviceTimeline';
+import { BurstAction, FastRejectContext, FastRejectOutcome, FastRejectPolicy } from './FastRejectPolicy';
 import { SppChannel } from './SppChannel';
 import { GATE_BUSY_TAG, GATE_HUNG_TAG } from './SppConnectGate';
 import { SppErrors } from './SppErrors';
@@ -11,6 +12,7 @@ import { WriteSpec } from './WriteSpec';
 import { TraceSink } from './WriteTypes';
 
 const MODULE: string = 'LinkConnector';
+const MAX_LOG_ATTEMPTS: number = 16;
 
 function sleep(ms: number): Promise<void> {
   return new Promise<void>((resolve: () => void) => {
@@ -41,6 +43,7 @@ export class LinkConnector {
    * 所以判定过一次就记住：后续建链仍照常尝试，成功就清掉；失败则直接按卡死归因，引导重启应用。
    */
   private static wedgedSince: number = 0;
+  private static readonly fastRejectPolicy: FastRejectPolicy = new FastRejectPolicy();
 
   static readonly WAIT_COOLDOWN: string = 'cooldown';
   static readonly WAIT_SETTLE: string = 'settle';
@@ -125,6 +128,10 @@ export class LinkConnector {
     let busyRetried: boolean = false;
     /** 是否出现过「音频已松开、耳机却完全不回应」：耳机还在忙，此后的拒绝多半是卡死 */
     let sawBusyTimeout: boolean = false;
+    /** 本轮是否已经做过干净快拒的退避等待 */
+    let backoffUsed: boolean = false;
+    /** 本轮建链失败明细（仅记模式/错误码/耗时，不含地址），供 release 日志定界 */
+    const attempts: string[] = [];
     /** 本轮是否已经尝试过把音频连回来 */
     let restoreTried: boolean = false;
 
@@ -155,7 +162,8 @@ export class LinkConnector {
       for (let mode = 0; mode < modes.length; mode++) {
         this.throwIfCancelled();
         if (Date.now() > deadline) {
-          throw sawBusyTimeout ? this.stalled('budget busy_timeout=true') : this.finalError(lastError, fastRejectsSeen);
+          throw sawBusyTimeout ? this.stalled('budget busy_timeout=true', attempts) :
+            this.finalError(lastError, fastRejectsSeen, sawBusyTimeout, attempts);
         }
         if (round > 0 || mode > 0) {
           await sleep(Math.min(MbbSpec.CONNECT_RETRY_GAP_MS + round * 200, 1500));
@@ -187,12 +195,9 @@ export class LinkConnector {
               throw firstError as Error;
             }
           }
-          if (LinkConnector.wedgedSince > 0) {
-            Logger.info(MODULE, `LINK_UNWEDGED 卡死 ${Date.now() - LinkConnector.wedgedSince}ms 后自行恢复`);
-            LinkConnector.wedgedSince = 0;
-          }
+          this.recordConnectSuccess();
           Logger.info(MODULE, `CONNECTED secure=${secure} ms=${Date.now() - startedAt} audio=${this.audio.state} ` +
-            `tries=${round * modes.length + mode + 1}`);
+            `tries=${round * modes.length + mode + 1} rel=${this.audio.releaseSummary()}${this.attemptTag(attempts)}`);
           return channel;
         } catch (error) {
           if (error instanceof CancelledError) {
@@ -200,38 +205,62 @@ export class LinkConnector {
           }
           const failure: ToneError = SppErrors.describe(error, this.neutral);
           if (failure.diagnostic.indexOf(GATE_HUNG_TAG) === 0) {
+            this.pushAttempt(attempts, `${secure ? 'S' : 'I'}=HUNG`);
             // 闸门处于关闭状态：若本轮已有秒拒（或探针刚被秒拒关闸）且此前已判过挂起/卡死 → 升级 WEDGED；
             // 否则显式 armProbe 放行下一轮探测再抛 STALLED，避免卡死在「每次都开局 GATE_HUNG → STALLED」的死循环里
             if (SppChannel.shouldEscalateHung(fastRejectsSeen, LinkConnector.wedgedSince > 0)) {
-              throw this.wedged(`${failure.diagnostic} fast_reject=${fastRejectsSeen}`);
+              throw this.wedged(`${failure.diagnostic} fast_reject=${fastRejectsSeen}`, attempts);
             }
             SppChannel.armProbe();
-            throw this.stalled(failure.diagnostic);
+            throw this.stalled(failure.diagnostic, attempts);
           }
           if (failure.diagnostic.indexOf(GATE_BUSY_TAG) === 0) {
+            this.pushAttempt(attempts, `${secure ? 'S' : 'I'}=BUSY`);
             throw failure;
           }
           lastError = failure;
           const tookMs: number = Date.now() - tryAt;
+          this.pushAttempt(attempts, `${secure ? 'S' : 'I'}=${failure.code}/${tookMs}ms`);
           this.trace(`CONNECT_FAILED secure=${secure} code=${failure.code} ms=${tookMs} ${failure.message}`);
           // 这一条请求超时且系统一直没回调：先等它回来，绝不在它挂着的时候再塞新请求
           if (failure.code === 0 && tookMs >= timeout - 100 && SppChannel.isHung()) {
             const adopted: SppChannel | null = await this.waitHungConnect();
             if (adopted !== null) {
-              LinkConnector.wedgedSince = 0;
-              Logger.info(MODULE, `CONNECTED secure=${adopted.secure} ms=${Date.now() - startedAt} audio=${this.audio.state} via=late`);
+              this.recordConnectSuccess();
+              Logger.info(MODULE, `CONNECTED secure=${adopted.secure} ms=${Date.now() - startedAt} ` +
+                `audio=${this.audio.state} via=late rel=${this.audio.releaseSummary()}${this.attemptTag(attempts)}`);
               return adopted;
             }
             if (SppChannel.isHung()) {
               SppChannel.armProbe();
-              throw this.stalled(`hung_connect secure=${secure} waited=${WriteSpec.HUNG_CONNECT_WAIT_MS}ms`);
+              throw this.stalled(`hung_connect secure=${secure} waited=${WriteSpec.HUNG_CONNECT_WAIT_MS}ms`, attempts);
             }
           }
           if (failure.code === SppErrors.NOT_ACCEPTED && tookMs < WriteSpec.FAST_REJECT_MS) {
             fastRejects++;
             fastRejectsSeen++;
-            if (fastRejects >= WriteSpec.FAST_REJECT_LIMIT) {
-              throw this.wedged(`fast_reject=${fastRejects} busy_timeout=${sawBusyTimeout}`);
+            const ctx: FastRejectContext = this.fastRejectCtx(sawBusyTimeout);
+            const action: string = LinkConnector.fastRejectPolicy.evaluateBurst(
+              fastRejects, WriteSpec.FAST_REJECT_LIMIT, backoffUsed, deadline - Date.now(),
+              WriteSpec.FAST_REJECT_BACKOFF_MIN_BUDGET_MS, ctx);
+            if (action === BurstAction.BACKOFF) {
+              backoffUsed = true;
+              fastRejects = 0;
+              Logger.warn(MODULE, `LINK_FAST_REJECT_BACKOFF count=${fastRejectsSeen} ` +
+                `wait=${WriteSpec.FAST_REJECT_BACKOFF_MS}ms rel=${this.audio.releaseSummary()} ` +
+                `${SppChannel.ledger()}${this.attemptTag(attempts)}`);
+              this.pushAttempt(attempts, `BACKOFF=${WriteSpec.FAST_REJECT_BACKOFF_MS}ms`);
+              await this.waitBackoff(WriteSpec.FAST_REJECT_BACKOFF_MS);
+              if (this.audio.isLinked()) {
+                probeNext = await this.audio.release();
+                this.throwIfCancelled();
+              }
+              continue;
+            }
+            if (action === BurstAction.FAIL) {
+              throw this.handleFastRejectEnd(
+                `fast_reject=${fastRejects} seen=${fastRejectsSeen} busy_timeout=${sawBusyTimeout}`,
+                sawBusyTimeout, attempts);
             }
           } else {
             fastRejects = 0;
@@ -250,10 +279,10 @@ export class LinkConnector {
             audioRelinks++;
             this.trace(`AUDIO_RELINK ${audioRelinks}`);
             if (audioRelinks >= 2 && sawBusyTimeout) {
-              throw this.stalled(`audio_relink=${audioRelinks} busy_timeout=true`);
+              throw this.stalled(`audio_relink=${audioRelinks} busy_timeout=true`, attempts);
             }
             if (audioRelinks >= 2 && LinkConnector.wedgedSince > 0 && fastRejectsSeen > 0) {
-              throw this.wedged(`sticky audio_relink=${audioRelinks}`);
+              throw this.wedged(`sticky audio_relink=${audioRelinks}`, attempts);
             }
             if (audioRelinks >= 2) {
               const reclaimed: ToneError = new ToneError(I18n.t('toneErr.audioReclaimed'), SppErrors.NOT_ACCEPTED);
@@ -286,7 +315,7 @@ export class LinkConnector {
             rejected++;
             // 门槛远高于真机观察到的「第 6 次请求才开门」，否则会把成功拦在门外
             if (this.audio.state === AudioGateState.KEPT && rejected >= 14) {
-              throw this.finalError(lastError, fastRejectsSeen);
+              throw this.finalError(lastError, fastRejectsSeen, sawBusyTimeout, attempts);
             }
           }
           if (failure.code === SppErrors.NOT_ACCEPTED) {
@@ -295,7 +324,7 @@ export class LinkConnector {
         }
       }
     }
-    throw this.finalError(lastError, fastRejectsSeen);
+    throw this.finalError(lastError, fastRejectsSeen, sawBusyTimeout, attempts);
   }
 
   /** 单次建链 + 等耳机开口。连上但不开口的通道视为半死，关掉并以 -97 失败 */
@@ -366,15 +395,62 @@ export class LinkConnector {
    * 本机串口卡死（连接请求在本机就被秒拒）：重试只会继续被拒，重启应用进程才能恢复。
    * 提前收手、给出这条唯一有效的指引，而不是让用户等满预算再看到「被其他应用占用」。
    */
-  private wedged(detail: string): ToneError {
+  private wedged(detail: string, attempts: string[] = []): ToneError {
     if (LinkConnector.wedgedSince === 0) {
       LinkConnector.wedgedSince = Date.now();
     }
-    Logger.warn(MODULE, `LINK_WEDGED ${detail} ${SppChannel.ledger()}`);
+    Logger.warn(MODULE, `LINK_WEDGED ${detail} rel=${this.audio.releaseSummary()} ${SppChannel.ledger()}` +
+      `${this.attemptTag(attempts)}`);
     const error: ToneError = new ToneError(I18n.t('toneErr.linkWedged'), SppErrors.NOT_ACCEPTED);
     error.reason = ToneErrorReason.WEDGED;
     error.diagnostic = `LINK_WEDGED ${detail}`;
     return error;
+  }
+
+  private fastRejectCtx(sawBusyTimeout: boolean): FastRejectContext {
+    return new FastRejectContext(SppChannel.isHung(), SppChannel.pendingCount(), SppChannel.openCount(),
+      sawBusyTimeout, LinkConnector.wedgedSince > 0);
+  }
+
+  private handleFastRejectEnd(detail: string, sawBusyTimeout: boolean, attempts: string[]): ToneError {
+    const outcome: string = LinkConnector.fastRejectPolicy.recordFailure(this.fastRejectCtx(sawBusyTimeout));
+    if (outcome === FastRejectOutcome.WEDGED) {
+      return this.wedged(detail, attempts);
+    }
+    Logger.warn(MODULE, `LINK_FAST_REJECT ${detail} streak=${LinkConnector.fastRejectPolicy.streakCount()} ` +
+      `rel=${this.audio.releaseSummary()} ${SppChannel.ledger()}${this.attemptTag(attempts)}`);
+    const error: ToneError = new ToneError(I18n.t('toneErr.linkFastReject'), SppErrors.NOT_ACCEPTED);
+    error.reason = ToneErrorReason.STALLED;
+    error.diagnostic = `LINK_FAST_REJECT ${detail}`;
+    return error;
+  }
+
+  private recordConnectSuccess(): void {
+    const transientMs: number = LinkConnector.fastRejectPolicy.recordSuccess();
+    if (LinkConnector.wedgedSince > 0) {
+      Logger.info(MODULE, `LINK_UNWEDGED 卡死 ${Date.now() - LinkConnector.wedgedSince}ms 后自行恢复`);
+      LinkConnector.wedgedSince = 0;
+    } else if (transientMs >= 0) {
+      Logger.info(MODULE, `LINK_FAST_REJECT_RECOVERED 暂时拒收 ${transientMs}ms 后自行恢复`);
+    }
+  }
+
+  private pushAttempt(attempts: string[], entry: string): void {
+    if (attempts.length < MAX_LOG_ATTEMPTS) {
+      attempts.push(entry);
+    }
+  }
+
+  private attemptTag(attempts: string[]): string {
+    return attempts.length > 0 ? ` attempts=[${attempts.join(',')}]` : '';
+  }
+
+  private async waitBackoff(ms: number): Promise<void> {
+    const until: number = Date.now() + ms;
+    while (Date.now() < until) {
+      this.throwIfCancelled();
+      await sleep(Math.min(200, Math.max(1, until - Date.now())));
+    }
   }
 
   /**
@@ -401,11 +477,12 @@ export class LinkConnector {
    * 所以只说「没回应」、给重试；再试时若已变成秒拒，会在约 3 秒内判成 WEDGED，届时再引导重启应用。
    * 同样记 wedgedSince：之后一轮里出现秒拒就沿用进程级卡死判定（finalError 的 sticky 分支）。
    */
-  private stalled(detail: string): ToneError {
+  private stalled(detail: string, attempts: string[] = []): ToneError {
     if (LinkConnector.wedgedSince === 0) {
       LinkConnector.wedgedSince = Date.now();
     }
-    Logger.warn(MODULE, `LINK_STALLED ${detail} ${SppChannel.ledger()}`);
+    Logger.warn(MODULE, `LINK_STALLED ${detail} rel=${this.audio.releaseSummary()} ${SppChannel.ledger()}` +
+      `${this.attemptTag(attempts)}`);
     const error: ToneError = new ToneError(I18n.t('toneErr.linkStalled'), 0);
     error.reason = ToneErrorReason.STALLED;
     error.diagnostic = `LINK_STALLED ${detail}`;
@@ -413,39 +490,47 @@ export class LinkConnector {
   }
 
   /** 建链彻底失败时的归因：音频被占着和耳机没准备好是两种完全不同的处置 */
-  private finalError(lastError: ToneError | null, fastRejectsSeen: number = 0): ToneError {
+  private finalError(lastError: ToneError | null, fastRejectsSeen: number = 0,
+    sawBusyTimeout: boolean = false, attempts: string[] = []): ToneError {
     // 进程里判定过卡死，且这一轮仍有「秒拒」：多半还没恢复。
     // 只有慢速的 -1（请求到了耳机、被耳机拒）不算，那是耳机没准备好，例如刚开盖
     if (LinkConnector.wedgedSince > 0 && fastRejectsSeen > 0) {
-      return this.wedged(`sticky last_code=${lastError !== null ? lastError.code : 0}`);
+      return this.wedged(`sticky last_code=${lastError !== null ? lastError.code : 0}`, attempts);
     }
+    if (lastError !== null && lastError.code === SppErrors.NOT_ACCEPTED &&
+      fastRejectsSeen >= WriteSpec.FAST_REJECT_LIMIT) {
+      return this.handleFastRejectEnd(`budget fast_reject=${fastRejectsSeen}`, sawBusyTimeout, attempts);
+    }
+    let resolved: ToneError;
     if (lastError === null) {
-      return new ToneError(this.neutral ? I18n.t('toneErr.cannotConnectNeutral') : I18n.t('toneErr.cannotConnect'));
-    }
-    if (this.audio.state === AudioGateState.KEPT && this.audio.isLinked()) {
+      resolved = new ToneError(this.neutral ? I18n.t('toneErr.cannotConnectNeutral') : I18n.t('toneErr.cannotConnect'));
+    } else if (this.audio.state === AudioGateState.KEPT && this.audio.isLinked()) {
       const held: ToneError = new ToneError(I18n.t('toneErr.audioHeld'),
         lastError.code !== 0 ? lastError.code : SppErrors.NOT_ACCEPTED);
       held.reason = ToneErrorReason.AUDIO_HELD;
       held.diagnostic = `AUDIO_GATE=kept last_code=${lastError.code}`;
-      return held;
-    }
-    if (lastError.code === SppErrors.NOT_ACCEPTED) {
+      resolved = held;
+    } else if (lastError.code === SppErrors.NOT_ACCEPTED) {
       const notAccepted: ToneError = new ToneError(this.neutral ? I18n.t('toneErr.notAcceptedNeutral') :
         I18n.t('toneErr.notAccepted'), SppErrors.NOT_ACCEPTED);
       notAccepted.reason = ToneErrorReason.LINK;
-      return notAccepted;
-    }
-    // 两种通道都回 -1 而音频并没被别人占着：多半是刚开盖还没准备好，合盖再开盖即可
-    if (lastError.code === -1 && !this.neutral && this.audio.state !== AudioGateState.KEPT) {
+      resolved = notAccepted;
+    } else if (lastError.code === -1 && !this.neutral && this.audio.state !== AudioGateState.KEPT) {
+      // 两种通道都回 -1 而音频并没被别人占着：多半是刚开盖还没准备好，合盖再开盖即可
       const notReady: ToneError = new ToneError(I18n.t('toneErr.notReady'), -1);
       notReady.diagnostic = `AUDIO_GATE=${this.audio.state} last_code=-1 both_modes_rejected`;
-      return notReady;
-    }
-    if (lastError.code === -97) {
+      resolved = notReady;
+    } else if (lastError.code === -97) {
       // 半死通道不是用户能理解的错误：退回「耳机没响应」
-      return new ToneError(this.neutral ? I18n.t('toneErr.noResponseNeutral') : I18n.t('toneErr.noResponse'));
+      resolved = new ToneError(this.neutral ? I18n.t('toneErr.noResponseNeutral') : I18n.t('toneErr.noResponse'));
+    } else {
+      resolved = lastError;
     }
-    return lastError;
+    if (attempts.length > 0) {
+      Logger.warn(MODULE, `LINK_FAILED reason=${resolved.reason} code=${resolved.code} ` +
+        `rel=${this.audio.releaseSummary()} ${SppChannel.ledger()}${this.attemptTag(attempts)}`);
+    }
+    return resolved;
   }
 
   private throwIfCancelled(): void {

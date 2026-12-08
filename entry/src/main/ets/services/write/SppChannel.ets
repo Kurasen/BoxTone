@@ -113,6 +113,16 @@ export class SppChannel {
     });
   }
 
+  /** 当前阻塞/挂起未返回的连接请求数 */
+  static pendingCount(): number {
+    return SppChannel.gate.pendingCount();
+  }
+
+  /** 当前进程内仍打开的串口数量 */
+  static openCount(): number {
+    return SppChannel.openIds.size;
+  }
+
   /** 诊断用：当前没关的串口与悬挂的连接请求 */
   static ledger(): string {
     const ids: number[] = Array.from(SppChannel.openIds);

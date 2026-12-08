@@ -13,8 +13,9 @@ import { BluetoothService } from '../services/BluetoothService';
 import { ImportControl } from '../services/audio/ImportControl';
 import { PrivacyConsentService } from '../services/PrivacyConsentService';
 import { PrivacyLinkService } from '../services/PrivacyLinkService';
+import { RatingService } from '../services/RatingService';
 import { ThemeService } from '../services/ThemeService';
-import { WriteTask } from '../services/write/WriteTask';
+import { TaskSnapshot, WriteTask } from '../services/write/WriteTask';
 import { DevicePage } from './main/DevicePage';
 import { LibraryPage } from './main/LibraryPage';
 import { TonePage } from './main/TonePage';
@@ -24,6 +25,7 @@ import { ProfilePage } from './settings/ProfilePage';
 import { SupportedDevicesPage } from './settings/SupportedDevicesPage';
 import { ChangelogPage } from './settings/ChangelogPage';
 import { BackupPage } from './settings/BackupPage';
+import { FaqPage } from './settings/FaqPage';
 
 const MODULE: string = 'Index';
 /**
@@ -80,7 +82,7 @@ struct Index {
   @State naviIndicatorHeight: number = 0;
   /** 沉浸光感材质等级：启动时按设备能力检测结果动态确定，默认取最保守的 SMOOTH */
   @State tabMaterialLevel: hdsMaterial.MaterialLevel = hdsMaterial.MaterialLevel.SMOOTH;
-  /** 当前打开的全屏浮层：'' | log | feedback | support | changelog | backup */
+  /** 当前打开的全屏浮层：'' | log | feedback | support | changelog | backup | faq */
   @State activeOverlay: string = '';
   @State feedbackStep: number = 0;
   @State busyText: string = '';
@@ -113,8 +115,10 @@ struct Index {
   private supportHandler: SimpleHandler | undefined = undefined;
   private changelogHandler: SimpleHandler | undefined = undefined;
   private backupHandler: SimpleHandler | undefined = undefined;
+  private faqHandler: SimpleHandler | undefined = undefined;
   private busyHandler: TextHandler | undefined = undefined;
   private busyProgressHandler: TextHandler | undefined = undefined;
+  private lastTab: number = 0;
 
   aboutToAppear(): void {
     MemProbe.mount('Index');
@@ -151,6 +155,12 @@ struct Index {
       });
     };
     EventBus.on(AppEvent.OPEN_BACKUP, this.backupHandler);
+    this.faqHandler = (): void => {
+      this.animateOverlay((): void => {
+        this.activeOverlay = 'faq';
+      });
+    };
+    EventBus.on(AppEvent.OPEN_FAQ, this.faqHandler);
     this.busyHandler = (text: string): void => {
       this.busyText = text;
     };
@@ -246,6 +256,10 @@ struct Index {
       EventBus.off(AppEvent.OPEN_BACKUP, this.backupHandler);
       this.backupHandler = undefined;
     }
+    if (this.faqHandler !== undefined) {
+      EventBus.off(AppEvent.OPEN_FAQ, this.faqHandler);
+      this.faqHandler = undefined;
+    }
     if (this.busyHandler !== undefined) {
       EventBus.off(AppEvent.BUSY_CHANGED, this.busyHandler);
       this.busyHandler = undefined;
@@ -297,10 +311,12 @@ struct Index {
     if (this.busyText.length > 0) {
       return true;
     }
-    // 写入弹窗：进行中吃掉返回；已出结局时返回等于点「关闭」
+    // 写入弹窗：进行中吃掉返回；已出结局时返回等于点「关闭/完成」
     if (WriteTask.isActive()) {
       if (!WriteTask.isRunning()) {
+        const snap: TaskSnapshot = WriteTask.snapshot();
         WriteTask.dismiss();
+        RatingService.maybeAskOnPanelClose(this.hostContext(), snap.phase, snap.kind, snap.confirmed);
       }
       return true;
     }
@@ -338,7 +354,17 @@ struct Index {
       });
       return true;
     }
+    if (this.activeOverlay === 'faq') {
+      this.animateOverlay((): void => {
+        this.activeOverlay = '';
+      });
+      return true;
+    }
     return false;
+  }
+
+  private hostContext(): common.UIAbilityContext {
+    return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
 
   /** 读取状态栏与底部导航条高度，避免内容被遮挡 */
@@ -403,6 +429,15 @@ struct Index {
             // 切回设备页时补拉一次：星闪连接变化没有系统回调
             if (index === 0) {
               BluetoothService.refresh();
+            }
+            if (index !== this.lastTab) {
+              this.lastTab = index;
+              if (PrivacyConsentService.isCleared() && !WriteTask.isActive() &&
+                this.busyText.length === 0 && this.activeOverlay.length === 0) {
+                RatingService.maybeAskOnEngage(this.hostContext()).catch((error: BusinessError) => {
+                  Logger.exception(MODULE, '回访触发应用评分异常', error);
+                });
+              }
             }
           })
           .animationDuration(220)
@@ -527,6 +562,26 @@ struct Index {
         Stack() {
           AppBackdrop()
           BackupPage({
+            topInset: this.topInset,
+            onClose: (): void => {
+              this.animateOverlay((): void => {
+                this.activeOverlay = '';
+              });
+            }
+          })
+        }
+          .width('100%')
+          .height('100%')
+          .transition(TransitionEffect.move(TransitionEdge.END)
+            .combine(TransitionEffect.OPACITY)
+            .animation({ duration: 280, curve: Curve.Friction }))
+      }
+
+      if (this.activeOverlay === 'faq') {
+        // 子页面与首页共用同一张背景：背景跟着页面一起滑入，页面本身不再画底色
+        Stack() {
+          AppBackdrop()
+          FaqPage({
             topInset: this.topInset,
             onClose: (): void => {
               this.animateOverlay((): void => {

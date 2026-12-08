@@ -328,7 +328,7 @@ export class ToneUploader {
               this.markReceivedAll(data.length, started);
               receivedAt = this.port.now();
             }
-            if (done >= total && !flushFull) {
+            if (this.state.receivedAll && done >= total && !flushFull) {
               // 100% 先记时刻，不立刻收工：耳机可能还要几秒才补最终 09 06
               flushedAt = this.port.now();
               flushFull = true;

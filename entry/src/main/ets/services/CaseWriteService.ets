@@ -116,6 +116,8 @@ export interface WriteResult {
   reason: string;
   /** 一键复制用的结构化诊断信息，无需反馈时为空串 */
   diagnostic: string;
+  /** 是否收到盒端明确成功回执（仅未收到 09 06 静默收尾时为 false） */
+  confirmed?: boolean;
 }
 
 function reject(code: number, message: string, reason: string = WriteReason.OTHER,
@@ -126,9 +128,9 @@ function reject(code: number, message: string, reason: string = WriteReason.OTHE
   return result;
 }
 
-function accept(message: string): WriteResult {
+function accept(message: string, confirmed: boolean = true): WriteResult {
   const result: WriteResult = {
-    ok: true, code: WriteCode.OK, message: message, reason: WriteReason.OK, diagnostic: ''
+    ok: true, code: WriteCode.OK, message: message, reason: WriteReason.OK, diagnostic: '', confirmed: confirmed
   };
   return result;
 }
@@ -347,7 +349,8 @@ export class CaseWriteService {
       if (outcome.via === 'apply-only') {
         return accept(I18n.t('write.successApplyOnly'));
       }
-      return accept(outcome.flushConfirmed ? I18n.t('write.success') : I18n.t('write.successUnconfirmed'));
+      return accept(outcome.flushConfirmed ? I18n.t('write.success') : I18n.t('write.successUnconfirmed'),
+        outcome.flushConfirmed);
     } catch (error) {
       return CaseWriteService.describeFailure(error as Object, entry, deviceId, modelName);
     }

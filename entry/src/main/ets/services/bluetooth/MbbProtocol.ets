@@ -3,6 +3,33 @@ import { I18n } from '../../common/i18n/I18n';
 import { ByteUtils } from '../../common/utils/ByteUtils';
 import { Sha256Utils } from '../../common/utils/Sha256Utils';
 
+function buildCrc16Table(): Uint16Array {
+  const table: Uint16Array = new Uint16Array(256);
+  for (let i = 0; i < 256; i++) {
+    let crc: number = i << 8;
+    for (let bit = 0; bit < 8; bit++) {
+      crc = (crc & 0x8000) !== 0 ? ((crc << 1) ^ 0x1021) : (crc << 1);
+    }
+    table[i] = crc & 0xFFFF;
+  }
+  return table;
+}
+
+const CRC16_TABLE: Uint16Array = buildCrc16Table();
+
+/** 按 UTF-8 字符边界安全截断到 maxBytes 以内，避免在多字节字符中间截出乱码 */
+function utf8Truncate(bytes: Uint8Array, maxBytes: number): Uint8Array {
+  if (bytes.length <= maxBytes) {
+    return bytes;
+  }
+  let end: number = maxBytes;
+  // 若截断点正落在 UTF-8 续字节（10xxxxxx）或半个首字节上，向前退回最近的首字节位置
+  while (end > 0 && (bytes[end] & 0xC0) === 0x80) {
+    end--;
+  }
+  return ByteUtils.slice(bytes, 0, end);
+}
+
 /**
  * 华为耳机私有 MBB 协议编解码。
  *
@@ -16,13 +43,14 @@ export class MbbProtocol {
   static readonly CONTROL_LAST: number = 3;
 
   static crc(data: Uint8Array): number {
+    return MbbProtocol.crcRange(data, 0, data.length);
+  }
+
+  static crcRange(data: Uint8Array, start: number, end: number): number {
     let crc: number = 0;
-    for (let i = 0; i < data.length; i++) {
-      crc = crc ^ ((data[i] & 0xFF) << 8);
-      for (let bit = 0; bit < 8; bit++) {
-        crc = (crc & 0x8000) !== 0 ? ((crc << 1) ^ 0x1021) : (crc << 1);
-      }
-      crc = crc & 0xFFFF;
+    for (let i = start; i < end; i++) {
+      const idx: number = ((crc >> 8) ^ data[i]) & 0xFF;
+      crc = ((crc << 8) ^ CRC16_TABLE[idx]) & 0xFFFF;
     }
     return crc;
   }
@@ -125,7 +153,7 @@ export class MbbProtocol {
     }
     const nameBytes: Uint8Array = ByteUtils.utf8(name);
     const nameField: Uint8Array = new Uint8Array(MbbSpec.TONE_NAME_MAX);
-    nameField.set(ByteUtils.slice(nameBytes, 0, MbbSpec.TONE_NAME_MAX), 0);
+    nameField.set(utf8Truncate(nameBytes, MbbSpec.TONE_NAME_MAX), 0);
 
     // 10 字节描述块：魔数(LE) + 00100001 + PCM 的 16 字节块数量(LE)
     const desc: Uint8Array = new Uint8Array(10);
@@ -186,7 +214,7 @@ export class ToneStatus {
  */
 export class PacketAssembler {
   private buffer: Uint8Array = new Uint8Array(0);
-  private fragments: Uint8Array | null = null;
+  private fragments: Uint8Array[] | null = null;
   private nextSequence: number = 0;
   private onPacket: (payload: Uint8Array) => void;
   private onError: (message: string) => void;
@@ -206,29 +234,33 @@ export class PacketAssembler {
     if (chunk.length === 0) {
       return;
     }
-    this.buffer = ByteUtils.concat([this.buffer, chunk]);
-    while (this.buffer.length >= 3) {
-      if ((this.buffer[0] & 0xFF) !== MbbSpec.FRAME_HEAD) {
-        this.buffer = this.buffer.slice(1);
+    const buf: Uint8Array = this.buffer.length === 0 ? chunk : ByteUtils.concat([this.buffer, chunk]);
+    let pos: number = 0;
+    while (pos + 3 <= buf.length) {
+      if ((buf[pos] & 0xFF) !== MbbSpec.FRAME_HEAD) {
+        pos++;
         continue;
       }
-      const size: number = (((this.buffer[1] & 0xFF) << 8) | (this.buffer[2] & 0xFF)) + 5;
+      const size: number = (((buf[pos + 1] & 0xFF) << 8) | (buf[pos + 2] & 0xFF)) + 5;
       if (size < MbbSpec.MIN_FRAME_BYTES || size > MbbSpec.MAX_FRAME_BYTES) {
-        this.buffer = this.buffer.slice(1);
+        pos++;
         continue;
       }
-      if (this.buffer.length < size) {
-        return;
+      if (pos + size > buf.length) {
+        break;
       }
-      const packet: Uint8Array = this.buffer.slice(0, size);
-      this.buffer = this.buffer.slice(size);
-      if (MbbProtocol.crc(packet) !== 0) {
+      if (MbbProtocol.crcRange(buf, pos, pos + size) !== 0) {
         this.onError(I18n.t('protocol.crcError'));
         this.fragments = null;
+        // 仅跳过当前疑似帧头，避免伪 0x5A 前缀把后面内嵌的有效帧一并吞掉
+        pos++;
         continue;
       }
+      const packet: Uint8Array = buf.slice(pos, pos + size);
+      pos += size;
       this.consume(packet);
     }
+    this.buffer = pos >= buf.length ? new Uint8Array(0) : buf.slice(pos);
   }
 
   private consume(packet: Uint8Array): void {
@@ -243,12 +275,12 @@ export class PacketAssembler {
         this.fragments = null;
         return;
       }
-      this.fragments = packet.slice(5, packet.length - 2);
+      this.fragments = [packet.slice(5, packet.length - 2)];
       this.nextSequence = 1;
       return;
     }
     if (control === MbbProtocol.CONTROL_MIDDLE || control === MbbProtocol.CONTROL_LAST) {
-      const pending: Uint8Array | null = this.fragments;
+      const pending: Uint8Array[] | null = this.fragments;
       if (pending === null) {
         return;
       }
@@ -256,13 +288,11 @@ export class PacketAssembler {
         this.fragments = null;
         return;
       }
-      this.nextSequence++;
-      const merged: Uint8Array = ByteUtils.concat([pending, packet.slice(5, packet.length - 2)]);
+      this.nextSequence = (this.nextSequence + 1) & 0xFF;
+      pending.push(packet.slice(5, packet.length - 2));
       if (control === MbbProtocol.CONTROL_LAST) {
         this.fragments = null;
-        this.onPacket(merged);
-      } else {
-        this.fragments = merged;
+        this.onPacket(ByteUtils.concat(pending));
       }
     }
   }

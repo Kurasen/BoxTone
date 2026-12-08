@@ -96,16 +96,18 @@ class PhaseKernel {
   phaseCount: number;
   tapCount: number;
   minStart: number;
+  maxStart: number;
   weights: Float32Array;
-  sums: Float32Array;
+  invSums: Float32Array;
 
-  constructor(phaseCount: number, tapCount: number, minStart: number,
-    weights: Float32Array, sums: Float32Array) {
+  constructor(phaseCount: number, tapCount: number, minStart: number, maxStart: number,
+    weights: Float32Array, invSums: Float32Array) {
     this.phaseCount = phaseCount;
     this.tapCount = tapCount;
     this.minStart = minStart;
+    this.maxStart = maxStart;
     this.weights = weights;
-    this.sums = sums;
+    this.invSums = invSums;
   }
 }
 
@@ -144,7 +146,7 @@ function buildPhaseKernel(srcRate: number, dstRate: number): PhaseKernel {
 
   const tapCount: number = maxStart - minStart + 1;
   const weights: Float32Array = new Float32Array(phaseCount * tapCount);
-  const sums: Float32Array = new Float32Array(phaseCount);
+  const invSums: Float32Array = new Float32Array(phaseCount);
   for (let p = 0; p < phaseCount; p++) {
     const frac: number = p * divisor / dstFrames;
     const start: number = Math.ceil(frac - halfWidth);
@@ -160,9 +162,9 @@ function buildPhaseKernel(srcRate: number, dstRate: number): PhaseKernel {
       weights[p * tapCount + (offset - minStart)] = weight;
       sum += weight;
     }
-    sums[p] = sum;
+    invSums[p] = sum !== 0 ? 1 / sum : 0;
   }
-  return new PhaseKernel(phaseCount, tapCount, minStart, weights, sums);
+  return new PhaseKernel(phaseCount, tapCount, minStart, maxStart, weights, invSums);
 }
 
 /**
@@ -335,26 +337,38 @@ export class AudioConvertService {
 
     const kernel: PhaseKernel = AudioConvertService.kernelFor(srcRate, dstRate);
     const step: number = Math.round(srcRate) / divisor;
+    const phaseCountVal: number = kernel.phaseCount;
+    const tapCount: number = kernel.tapCount;
+    const minStart: number = kernel.minStart;
+    const maxStart: number = kernel.maxStart;
+    const weights: Float32Array = kernel.weights;
+    const invSums: Float32Array = kernel.invSums;
+    let phase: number = 0;
     for (let i = 0; i < outLength; i++) {
-      const t: number = i / ratio;
-      const base: number = Math.floor(t);
-      const phase: number = (i * step) % kernel.phaseCount;
-      const row: number = phase * kernel.tapCount;
+      const base: number = Math.floor(i / ratio);
+      const row: number = phase * tapCount;
       let acc: number = 0;
-      for (let j = 0; j < kernel.tapCount; j++) {
-        const weight: number = kernel.weights[row + j];
-        if (weight === 0) {
-          continue;
+      const startIdx: number = base + minStart;
+      if (startIdx >= 0 && base + maxStart <= last) {
+        for (let j = 0; j < tapCount; j++) {
+          acc += input[startIdx + j] * weights[row + j];
         }
-        let k: number = base + kernel.minStart + j;
-        if (k < 0) {
-          k = 0;
-        } else if (k > last) {
-          k = last;
+      } else {
+        for (let j = 0; j < tapCount; j++) {
+          let k: number = startIdx + j;
+          if (k < 0) {
+            k = 0;
+          } else if (k > last) {
+            k = last;
+          }
+          acc += input[k] * weights[row + j];
         }
-        acc += input[k] * weight;
       }
-      out[i] = acc / kernel.sums[phase];
+      out[i] = acc * invSums[phase];
+      phase += step;
+      if (phase >= phaseCountVal) {
+        phase %= phaseCountVal;
+      }
     }
     return out;
   }
@@ -430,10 +444,12 @@ export class AudioConvertService {
   /** 量化并写为小端 16bit，无文件头 */
   public static encodeInt16(samples: Float32Array): ArrayBuffer {
     const buffer: ArrayBuffer = new ArrayBuffer(samples.length * 2);
-    const view: DataView = new DataView(buffer);
+    const bytes: Uint8Array = new Uint8Array(buffer);
     for (let i = 0; i < samples.length; i++) {
       let value: number = samples[i];
-      if (value > 1) {
+      if (!Number.isFinite(value)) {
+        value = 0;
+      } else if (value > 1) {
         value = 1;
       } else if (value < -1) {
         value = -1;
@@ -444,7 +460,9 @@ export class AudioConvertService {
       } else if (quantized < -32768) {
         quantized = -32768;
       }
-      view.setInt16(i * 2, quantized, true);
+      const pos: number = i * 2;
+      bytes[pos] = quantized & 0xFF;
+      bytes[pos + 1] = (quantized >> 8) & 0xFF;
     }
     return buffer;
   }

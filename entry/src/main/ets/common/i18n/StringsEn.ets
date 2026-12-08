@@ -182,7 +182,7 @@ export const EN_STRINGS: Record<string, string> = {
   'profile.subtitle': 'App info, supported models and diagnostics',
   'profile.appTagline': 'v{0} · Custom case tones for Bluetooth earbuds',
   'profile.ratingTestTitle': 'Test app rating',
-  'profile.ratingTestBody': 'Simulates 2 writes and 3 days of usage, runs the real check, then restores the real counters. For local testing only.',
+  'profile.ratingTestBody': 'Simulates 1 write and 2 hours of usage, runs the real check, then restores the real counters. For local testing only.',
   'profile.ratingTestGo': 'Simulate',
   'profile.statTone': 'Tones',
   'profile.statStorage': 'Storage',
@@ -206,6 +206,8 @@ export const EN_STRINGS: Record<string, string> = {
   'profile.supportSummaryOfficial': ' · {0} models with case tones, pending verification',
   'profile.supportCompat': 'Support & compatibility',
   'profile.supportedModels': 'Supported models',
+  'profile.faq': 'FAQ',
+  'profile.faqDesc': '2.8 s limit, serial hangs & Bluetooth troubleshooting',
   'profile.legal': 'About',
   'profile.about': 'About BoxTone',
   'profile.aboutDesc': 'v{0} · Product info and version',
@@ -220,8 +222,9 @@ export const EN_STRINGS: Record<string, string> = {
   'profile.feedbackEmail': 'Feedback email',
   'profile.changelog': 'Changelog',
   'profile.view': 'View',
-  'profile.rate': 'Rate us',
-  'profile.rateAction': 'Tap to support',
+  'profile.rate': 'Rate BoxTone',
+  'profile.rateDesc': 'Enjoying custom case tones? Leave a rating on AppGallery',
+  'profile.rateAction': 'Rate',
   'profile.donate': 'Donate',
   'profile.donateAction': 'Tap to buy a coffee',
   'profile.donateHint': 'Scan with WeChat Pay or Alipay. Completely voluntary; no features are affected',
@@ -353,7 +356,11 @@ export const EN_STRINGS: Record<string, string> = {
 
   'changelog.title': 'Changelog',
   'changelog.subtitle': 'Version history',
-  'changelog.v130.note': 'Current version',
+  'changelog.v140.note': 'Current version',
+  'changelog.v140.i1': 'Added FAQ page: quick answers for the 2.8 s limit, hang recovery and NearLink switching',
+  'changelog.v140.i2': 'Fixed audio import edge cases, special-character tone names and connection state bugs for more reliable writes',
+  'changelog.v140.i3': 'Improved audio conversion speed and UI responsiveness for smoother interactions',
+  'changelog.v130.note': 'Previous version',
   'changelog.v130.i1': 'A new write flow: one window shows every step (Prepare → Transfer → Write → Done) and, if something fails, why and what to do next',
   'changelog.v130.i2': 'More reliable writes: a write keeps going if the app is sent to the background or the screen turns off; if it fails midway, the tone you were using before is restored, so the case is never silent',
   'changelog.v130.i3': 'Fixed the app getting slower and occasionally crashing after long use',
@@ -528,6 +535,7 @@ export const EN_STRINGS: Record<string, string> = {
     'remove it from recents and retry.',
   'toneErr.linkWedged': 'The Bluetooth serial channel is stuck. Retrying or closing the case will not help. ' +
     'Tap "Restart app" and write again. If that does not help, turn Bluetooth off and on in Control Panel and wait for the earbuds to reconnect.',
+  'toneErr.linkFastReject': 'The Bluetooth serial request was temporarily rejected by the system (often clears in 15-25s).',
   'toneErr.linkStalled': 'The earbuds did not respond to the connection request',
   'toneErr.unreachable': 'Could not reach the earbuds. The charging case lid may be closed.',
   'lib.restartApp': 'Restart app',
@@ -701,5 +709,41 @@ export const EN_STRINGS: Record<string, string> = {
   'privacy.failed': 'The privacy service is unavailable. Please try again.',
   'privacy.retry': 'Retry',
   'privacy.viewStatement': 'View statement',
-  'privacy.exit': 'Exit'
+  'privacy.exit': 'Exit',
+
+  // FAQ
+  'faq.title': 'FAQ',
+  'faq.subtitle': '2.8 s limit, serial recovery & Bluetooth troubleshooting',
+  'faq.q1': 'Why is the case tone duration capped at 2.8 seconds?',
+  'faq.a1': 'Two hardware and system limits apply together:\n' +
+    '1. Case flash verification: the charging case plays headless 16700 Hz / 16-bit mono PCM (33,400 bytes/sec). In real-device testing, files larger than ~106 KB (3.2 s) frequently cause the earbuds to hang or reboot during the second flash-verification phase.\n' +
+    '2. Classic Bluetooth SPP throughput: HarmonyOS SPP transfers at ~480 bytes / 20 ms (~23 KB/s), which cannot be raised by apps.\n' +
+    'So 2.8 s (93,520 bytes) is the safe tested limit. Try trimming to the highlight or turning off "Peak normalize" if size exceeds the limit.',
+  'faq.q2': 'What should I do on "Serial hung" or "Earbuds not responding"?',
+  'faq.a2': '• "Restart app" prompt (local SPP stack rejecting connections): tap "Restart app" in the dialog (~3 s fastest recovery), or toggle Bluetooth off and back on in Control Center (~20 s, disconnects other Bluetooth devices).\n' +
+    '• "Earbuds not responding" (handshake timed out): put both earbuds in the case, close the lid for 3–5 s, reopen the lid, then tap "Retry". If retrying still fails, restart the app.',
+  'faq.q3': 'Why do I have to wait ~25 s before writing another tone?',
+  'faq.a3': 'After upload finishes, the charging case writes the audio into flash memory while its audio link briefly drops and reconnects.\n' +
+    'Connecting again too soon hits the busy flash phase and triggers rejections (2900099) or serial hangs. BoxTone enforces a ~25 s cooldown (persisted across app restarts) before starting the next write.',
+  'faq.q4': 'What if it says "NearLink is not supported for writing"?',
+  'faq.a4': 'HarmonyOS NearLink audio links do not expose a third-party SPP channel for writing case tones; classic Bluetooth SPP is required.\n' +
+    'Open system Settings → NearLink & Bluetooth, turn off NearLink temporarily (or switch your earbuds to classic Bluetooth audio), then return and write. You can re-enable NearLink afterwards and your custom tone stays in the case.',
+  'faq.q5': 'How do I fix dropped transfers, missing earbuds, or error 2900099?',
+  'faq.a5': '• Keep both earbuds inside the case with the lid open and your phone nearby.\n' +
+    '• Stay in the app with the screen on during transfer (backgrounding for >5 s may let the system throttle Bluetooth), and pause any music playback first.\n' +
+    '• On error 2900099 (connection refused), put both earbuds in the case, close the lid for 3–5 s, reopen it, and try again.',
+  'faq.q6': 'It says "Write complete", why do I still hear the old tone?',
+  'faq.a6': '1. Close the charging case lid for ~3 seconds and open it again to hear the new tone.\n' +
+    '2. If the result noted "not confirmed", that firmware did not send the final confirmation frame—write once more if the old sound still plays.\n' +
+    '3. Make sure case opening tones are enabled in AI Life / earbud settings and battery is not depleted.',
+  'faq.q7': 'Why 16700 Hz instead of standard 16000 Hz?',
+  'faq.a7': 'The case decoder clock runs at roughly 16700 Hz rather than standard 16000 Hz. Writing 16000 Hz audio directly makes playback sound noticeably higher-pitched and slightly sped up. BoxTone resamples to 16700 Hz automatically to preserve the original pitch.',
+  'faq.q8': 'Which models are supported? Can an unverified model be damaged?',
+  'faq.a8': 'See "Me → Supported models" for verified devices. Unverified Huawei models show a warning before writing, but will not be damaged: unsupported commands are safely rejected during protocol probing.\n' +
+    'You can switch back to the factory chime anytime via "Restore default case tone" at the bottom of the Library tab.',
+  'faq.q9': 'Will I lose my tones if I reinstall or switch phones? How do I report bugs?',
+  'faq.a9': '• Custom tones stay in local app storage. Before uninstalling or switching phones, export a .boxtone backup in "Me → Backup & import".\n' +
+    '• For persistent errors or new models, tap "Copy diagnostics" on the failure dialog or send logs via "Me → Feedback".',
+  'faq.moreTitle': 'Still need help?',
+  'faq.moreDesc': 'Open Feedback to send diagnostic logs to the developer'
 };
