@@ -25,6 +25,7 @@ import { CaseWriteService, WriteCheck, WriteCode } from '../../services/CaseWrit
 import { ImportCancelledError, ImportControl, ImportProgressState } from '../../services/audio/ImportControl';
 import { AppSettings, SettingsService } from '../../services/SettingsService';
 import { PrivacyConsentService } from '../../services/PrivacyConsentService';
+import { RatingService } from '../../services/RatingService';
 import { ToneRepositoryService } from '../../services/ToneRepositoryService';
 import { BuiltinTone, BuiltinToneCatalog } from '../../services/BuiltinToneCatalog';
 import { BuiltinToneService } from '../../services/BuiltinToneService';
@@ -50,7 +51,12 @@ const BUILTIN_PRELOAD_GAP_MS: number = 80;
 @Component
 export struct TonePage {
   @StorageProp('themeEpoch') themeEpoch: number = 0;
-  @State source: SourceAudio | undefined = undefined;
+  /** 重型 PCM 缓冲留在普通字段中，避免 ArkUI V1 对百万级 Float32Array 套代理 */
+  private sourceData: SourceAudio | undefined = undefined;
+  @State hasSource: boolean = false;
+  @State sourceTitle: string = '';
+  @State sourceInfo: string = '';
+  @State sourceTotalMs: number = 0;
   @State peaks: number[] = [];
   /** 波形当前可视窗口（相对素材，毫秒） */
   @State viewStartMs: number = 0;
@@ -183,22 +189,15 @@ export struct TonePage {
   }
 
   private sourceName(): string {
-    const current: SourceAudio | undefined = this.source;
-    return current === undefined ? '' : current.name;
+    return this.sourceTitle;
   }
 
   private sourceMeta(): string {
-    const current: SourceAudio | undefined = this.source;
-    if (current === undefined) {
-      return '';
-    }
-    return `${current.format} · ${FormatUtils.sampleRate(current.sampleRate)} · ` +
-      `${FormatUtils.channelName(current.channels)} · ${FormatUtils.duration(current.durationMs)}`;
+    return this.sourceInfo;
   }
 
   private sourceDurationMs(): number {
-    const current: SourceAudio | undefined = this.source;
-    return current === undefined ? 0 : current.durationMs;
+    return this.sourceTotalMs;
   }
 
   private toast(message: string, duration: number = 2000): void {
@@ -321,7 +320,7 @@ export struct TonePage {
    * @param showToast 拖滑块时传 false，只在开关切换/导入完成时提示，避免每帧刷 toast
    */
   private refreshAutoGain(showToast: boolean): void {
-    const current: SourceAudio | undefined = this.source;
+    const current: SourceAudio | undefined = this.sourceData;
     if (current === undefined) {
       return;
     }
@@ -347,7 +346,12 @@ export struct TonePage {
   private applySource(imported: SourceAudio): void {
     this.playingSource = false;
     this.playingTone = false;
-    this.source = imported;
+    this.sourceData = imported;
+    this.hasSource = true;
+    this.sourceTitle = imported.name;
+    this.sourceInfo = `${imported.format} · ${FormatUtils.sampleRate(imported.sampleRate)} · ` +
+      `${FormatUtils.channelName(imported.channels)} · ${FormatUtils.duration(imported.durationMs)}`;
+    this.sourceTotalMs = imported.durationMs;
     this.fullPeaks = AudioConvertService.buildPeaks(imported.pcm, FULL_PEAK_BUCKETS).peaks;
     this.viewStartMs = 0;
     this.viewSpanMs = imported.durationMs;
@@ -396,7 +400,7 @@ export struct TonePage {
   // ---------------- 试听 ----------------
 
   private async playSource(): Promise<void> {
-    const current: SourceAudio | undefined = this.source;
+    const current: SourceAudio | undefined = this.sourceData;
     if (current === undefined || this.playingSource) {
       await AudioPlayService.stop();
       this.playingSource = false;
@@ -435,7 +439,7 @@ export struct TonePage {
       this.playingTone = false;
       return;
     }
-    const current: SourceAudio | undefined = this.source;
+    const current: SourceAudio | undefined = this.sourceData;
     if (current === undefined) {
       this.toast(I18n.t('tone.pickFirst'));
       return;
@@ -523,7 +527,7 @@ export struct TonePage {
   }
 
   private currentName(): string {
-    const current: SourceAudio | undefined = this.source;
+    const current: SourceAudio | undefined = this.sourceData;
     if (current === undefined) {
       return I18n.t('tone.defaultName');
     }
@@ -534,11 +538,12 @@ export struct TonePage {
   // ---------------- 生成 ----------------
 
   private async generateAndSave(): Promise<void> {
-    const current: SourceAudio | undefined = this.source;
+    const current: SourceAudio | undefined = this.sourceData;
     if (current === undefined || this.busy) {
       return;
     }
     this.busy = true;
+    let ok: boolean = false;
     try {
       const result: ConvertResult = await this.prepareResult(current, I18n.t('tone.generating'));
       const saved: SavedTone = this.saveOrReuse(current, result);
@@ -546,6 +551,7 @@ export struct TonePage {
       this.savedName = entry.name;
       this.toast(saved.reused ? I18n.f('tone.alreadySaved', [entry.name]) :
         I18n.f('tone.saved', [entry.name, FormatUtils.bytes(result.byteLength)]));
+      ok = true;
     } catch (error) {
       Logger.exception(MODULE, '生成失败', error as BusinessError);
       this.toast(I18n.t('tone.generateFailed'));
@@ -553,20 +559,25 @@ export struct TonePage {
       this.setBusy(false);
       this.busy = false;
     }
+    if (ok) {
+      this.maybeAskRatingAfterTone();
+    }
   }
 
   private async generateAndExport(): Promise<void> {
-    const current: SourceAudio | undefined = this.source;
+    const current: SourceAudio | undefined = this.sourceData;
     if (current === undefined || this.busy) {
       return;
     }
     this.busy = true;
+    let ok: boolean = false;
     try {
       const result: ConvertResult = await this.prepareResult(current, I18n.t('tone.generating'));
       const fileName: string = await ToneRepositoryService.exportBuffer(result.buffer,
         `${this.currentName()}-16k7`);
       if (fileName.length > 0) {
         this.toast(I18n.f('tone.exported', [fileName]));
+        ok = true;
       }
     } catch (error) {
       Logger.exception(MODULE, '导出失败', error as BusinessError);
@@ -575,11 +586,20 @@ export struct TonePage {
       this.setBusy(false);
       this.busy = false;
     }
+    if (ok) {
+      this.maybeAskRatingAfterTone();
+    }
+  }
+
+  private maybeAskRatingAfterTone(): void {
+    RatingService.maybeAskOnEngage(this.abilityContext()).catch((error: BusinessError) => {
+      Logger.exception(MODULE, '生成后触发应用评分异常', error);
+    });
   }
 
   /** 生成并保存，随后直接进入写入流程：写入前仍会做一次设备检查与确认 */
   private async generateAndWrite(): Promise<void> {
-    const current: SourceAudio | undefined = this.source;
+    const current: SourceAudio | undefined = this.sourceData;
     if (current === undefined || this.busy || this.writing || WriteTask.isActive()) {
       return;
     }
@@ -710,7 +730,7 @@ export struct TonePage {
 
   @Builder
   buildSourceCard() {
-    if (this.source === undefined) {
+    if (!this.hasSource) {
       Column({ space: 10 }) {
         Stack() {
           Circle()
@@ -840,11 +860,11 @@ export struct TonePage {
   buildWaveCard() {
     GlassCard({ cardPadding: 16 }) {
       Row() {
-        Text(this.source === undefined ? I18n.t('tone.noSource') : I18n.t('tone.waveTitle'))
+        Text(!this.hasSource ? I18n.t('tone.noSource') : I18n.t('tone.waveTitle'))
           .fontSize(12)
           .fontColor(Palette.TEXT_SECONDARY)
           .layoutWeight(1)
-        if (this.source !== undefined) {
+        if (this.hasSource) {
           StatPill({
             pillText: `${FormatUtils.seconds(this.durationMs)} / ${FormatUtils.seconds(this.sourceDurationMs())}`,
             pillTone: 'accent',
@@ -1057,7 +1077,7 @@ export struct TonePage {
     Column({ space: 10 }) {
       PrimaryButton({
         btnLabel: I18n.t('tone.saveAndWriteButton'),
-        btnEnabled: this.source !== undefined && !this.writing,
+        btnEnabled: this.hasSource && !this.writing,
         btnLoading: this.busy || this.writing,
         btnIcon: $r('app.media.ic_check'),
         onTap: (): void => {
@@ -1067,7 +1087,7 @@ export struct TonePage {
 
       GhostButton({
         ghostLabel: I18n.t('tone.saveButton'),
-        ghostEnabled: this.source !== undefined && !this.writing,
+        ghostEnabled: this.hasSource && !this.writing,
         ghostIcon: $r('app.media.ic_add'),
         onTap: (): void => {
           this.generateAndSave();
@@ -1076,7 +1096,7 @@ export struct TonePage {
 
       GhostButton({
         ghostLabel: I18n.t('tone.exportButton'),
-        ghostEnabled: this.source !== undefined && !this.writing,
+        ghostEnabled: this.hasSource && !this.writing,
         ghostIcon: $r('app.media.ic_upload'),
         onTap: (): void => {
           this.generateAndExport();

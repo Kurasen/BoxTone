@@ -1,6 +1,7 @@
 # 写入卡死：1.3.1 自愈设计与待办
 
-> **状态（2026-12-01）**：原三批治理中，**第一批**（`DeviceTimeline` 持久化、`applyOnly` 六步修复、HFP/长时任务观测）已于 `f9cf3a5` 合入，**第二批**（`SppConnectGate` 进程级闸门）已于 `b2b7957`（合入 `main` `9244825`）随 **1.3.0** 上线，且 12-01 真机已排除「HFP 残留导致挂起」的猜想。
+> **状态（2026-12-07 更新）**：原三批治理中，**第一批**（`DeviceTimeline` 持久化、`applyOnly` 六步修复、HFP/长时任务观测）已于 `f9cf3a5` 合入，**第二批**（`SppConnectGate` 进程级闸门）已于 `b2b7957`（合入 `main` `9244825`）随 **1.3.0** 上线，且 12-01 真机已排除「HFP 残留导致挂起」的猜想。
+> **12-07 实机日志补充**：在 FreeClip 2（`BTFT0027`）1.3.0 非 debug 构建上，出现 5 次**无任何 `CONNECT_HUNG`**（`open=[] pending=0`）却连续 4 次 `<150ms` 返回 `2900099` 并在 `3.94s` 早退判 `WEDGED` 的现场，且其中 2 次在 23~25 秒后同进程自行恢复（`LINK_UNWEDGED`）。现已在分支中落地 `FastRejectPolicy`（干净链路预算内 2.5s 退避重探、首次干净快拒归为可重试 `STALLED`、仅二次或伴随挂起/句柄残留才升 `WEDGED`）与 release 首枪诊断摘要（`rel=... attempts=[...]`，不含 MAC）。
 > 本文保留 **1.3.1 待实施的方案 A（`WriteJournal` 自愈）**、**写后间隔摸底方案** 与 **待办清单**。
 
 ---
@@ -8,8 +9,8 @@
 ## 1. 1.3.1 待办清单
 
 1. **第三批自愈 `WriteJournal`（方案 A，第 2 节）**：点「重启应用」后恢复到确认弹窗（不自动重启、不自动开写）；按折中策略仅对 `WEDGED` 及**同进程内连续 2 次 `STALLED`** 生效。
-2. **线上首枪诊断日志**：将首枪建链失败（`code + ms`，不含 MAC）升到 `Logger.info` 或附在 `LINK_OPEN` 一行，便于 release 包定位为什么总是 `tries=2`。
-3. **25 秒写后等待摸底（第 3 节）**：同一副耳机按 `20s → 15s → 10s` 连续写入摸底，遇卡死即停。
+2. **线上首枪诊断日志（已实现待并线）**：`LinkConnector` + `AudioLink.releaseSummary()` 已在 `CONNECTED` / `LINK_WEDGED` / `LINK_FAST_REJECT` / `LINK_FAILED` 附上释放耗时/认领标识与各枪 `(S|I)=code/ms` 摘要（不含 MAC）。
+3. **25 秒写后等待摸底（第 3 节）**：同一副耳机按 `20s → 15s → 10s` 连续写入摸底，遇卡死即停（12-07 观察到 `93520B` `confirm=silent` 后第 25.0s 偶发踩在短暂 `2900099` 窗口边沿）。
 4. **`STALLED → GATE_PROBE` 真机顺手补验**：1.3.0 复验期间未碰到无回调挂起（当前由 `WriteEngine.test.ets` 单测覆盖），后续碰到时确认日志链路：`CONNECT_HUNG → CONNECT_HUNG_WAIT → LINK_STALLED → 重试 GATE_PROBE → CONNECTED`。
 
 ---

@@ -143,14 +143,12 @@ export struct WritePanel {
   }
 
   private finishDone(): void {
-    const tone: boolean = this.snap.kind === TaskKind.TONE;
+    const phase: string = this.snap.phase;
+    const kind: string = this.snap.kind;
+    const confirmed: boolean = this.snap.confirmed;
     WriteTask.dismiss();
     // 用户点掉「写入完成」之后再谈评分：两个弹窗叠在一起体验很差
-    if (tone) {
-      RatingService.maybeAskAfterWrite(this.hostContext()).catch((error: BusinessError) => {
-        Logger.exception(MODULE, '触发应用评分异常', error);
-      });
-    }
+    RatingService.maybeAskOnPanelClose(this.hostContext(), phase, kind, confirmed);
   }
 
   private openSettings(): void {

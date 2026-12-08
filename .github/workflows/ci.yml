@@ -33,6 +33,10 @@ jobs:
         shell: pwsh
         run: node tools/verify-logic.mjs
 
+      - name: Model check & verify protocol/audio invariants
+        shell: pwsh
+        run: node tools/verify-invariants.mjs
+
       # 只看源码 import 与 obfuscation-rules.txt 的 keep 名单，不构建、不需要 SDK。
       # 原生接口加了名字却忘写规则时，这里会直接失败，不必等打到 release 包才发现。
       - name: Check release obfuscation keep-list

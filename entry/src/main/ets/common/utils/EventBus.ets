@@ -23,6 +23,8 @@ export class AppEvent {
   static readonly OPEN_BACKUP: number = 3011;
   /** 隐私闸门放行（已同意 / 确认无从征询）：需要读文件、连设备的重活等这个事件再做 */
   static readonly PRIVACY_CLEARED: number = 3012;
+  /** 打开常见问题 */
+  static readonly OPEN_FAQ: number = 3013;
 }
 
 export type SimpleHandler = (payload: number) => void;

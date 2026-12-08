@@ -366,6 +366,17 @@ export struct ProfilePage {
           EventBus.emit(AppEvent.OPEN_DEVICE_SUPPORT, 1);
         }
       })
+      Divider()
+        .color(Palette.FILL_FAINT)
+        .margin({ left: 16, right: 16 })
+      ActionRow({
+        rowTitle: I18n.t('profile.faq'),
+        rowDesc: I18n.t('profile.faqDesc'),
+        rowIcon: $r('app.media.ic_info'),
+        onTap: (): void => {
+          EventBus.emit(AppEvent.OPEN_FAQ, 1);
+        }
+      })
     }
   }
 
@@ -375,9 +386,20 @@ export struct ProfilePage {
 
     GlassCard({ cardPadding: 4 }) {
       ActionRow({
+        rowTitle: I18n.t('profile.rate'),
+        rowDesc: I18n.t('profile.rateDesc'),
+        rowIcon: $r('app.media.ic_sparkle'),
+        onTap: (): void => {
+          this.rateApp();
+        }
+      })
+      Divider()
+        .color(Palette.FILL_FAINT)
+        .margin({ left: 16, right: 16 })
+      ActionRow({
         rowTitle: I18n.t('profile.about'),
         rowDesc: I18n.f('profile.aboutDesc', [this.versionName]),
-        rowIcon: $r('app.media.ic_sparkle'),
+        rowIcon: $r('app.media.ic_info'),
         onTap: (): void => {
           this.showAbout = true;
         }
@@ -467,7 +489,7 @@ export struct ProfilePage {
             rowAction: I18n.t('profile.rateAction'),
             rowIcon: $r('app.media.ic_sparkle'),
             onTap: (): void => {
-              this.openAppGallery();
+              this.rateApp();
             }
           })
           Divider()
@@ -602,6 +624,20 @@ export struct ProfilePage {
     }
     .width('100%')
     .height('100%')
+  }
+
+  /** 手动评分：优先拉起应用内原生评分弹窗，不可用或已评过时兜底跳应用市场 */
+  private rateApp(): void {
+    const context: common.UIAbilityContext =
+      this.getUIContext().getHostContext() as common.UIAbilityContext;
+    RatingService.requestManual(context).then((shown: boolean) => {
+      if (!shown) {
+        this.openAppGallery();
+      }
+    }).catch((error: BusinessError) => {
+      Logger.warn(MODULE, `手动触发应用评分失败 code=${error.code}`);
+      this.openAppGallery();
+    });
   }
 
   /** 跳转应用市场详情页；链接未配置时给出提示 */

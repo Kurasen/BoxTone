@@ -28,6 +28,7 @@ export interface RatingState {
   firstUseAt: number;
   lastFailAt: number;
   nextAskAt: number;
+  askCount: number;
 }
 
 /** 一台耳机的沉降/冷却快照：绝对时间戳，`savedAt` 只用于日志与诊断 */
@@ -228,12 +229,25 @@ export class SettingsService {
     SettingsService.put(AppStorageKey.KEY_RATING_NEXT_ASK_AT, nextAskAt);
   }
 
+  /** 历史成功拉起系统评分弹窗的次数 */
+  public static getRatingAskCount(): number {
+    return SettingsService.getNumber(AppStorageKey.KEY_RATING_ASK_COUNT, 0);
+  }
+
+  /** 弹窗成功展示后同时更新冷却时间与累计展示次数 */
+  public static recordRatingShown(nextAskAt: number): void {
+    const count: number = SettingsService.getRatingAskCount() + 1;
+    SettingsService.put(AppStorageKey.KEY_RATING_ASK_COUNT, count);
+    SettingsService.put(AppStorageKey.KEY_RATING_NEXT_ASK_AT, nextAskAt);
+  }
+
   public static snapshotRating(): RatingState {
     const state: RatingState = {
       writeCount: SettingsService.getWriteSuccessCount(),
       firstUseAt: SettingsService.getFirstUseAt(),
       lastFailAt: SettingsService.getLastWriteFailureAt(),
-      nextAskAt: SettingsService.getNextRatingAskAt()
+      nextAskAt: SettingsService.getNextRatingAskAt(),
+      askCount: SettingsService.getRatingAskCount()
     };
     return state;
   }
@@ -243,18 +257,20 @@ export class SettingsService {
     SettingsService.put(AppStorageKey.KEY_FIRST_USE_AT, state.firstUseAt);
     SettingsService.put(AppStorageKey.KEY_LAST_WRITE_FAIL_AT, state.lastFailAt);
     SettingsService.put(AppStorageKey.KEY_RATING_NEXT_ASK_AT, state.nextAskAt);
+    SettingsService.put(AppStorageKey.KEY_RATING_ASK_COUNT, state.askCount);
   }
 
   /**
    * 仅供测试：把评分的前置条件一次性置为「刚好满足」。
-   * 写入 2 次、三天前开始使用、没有失败记录、从未请求过。
+   * 成功写入 1 次、2 小时前首次使用、没有失败记录、从未请求过。
    */
   public static seedRatingSatisfied(): void {
-    const threeDaysAgo: number = Date.now() - 3 * 24 * 60 * 60 * 1000;
-    SettingsService.put(AppStorageKey.KEY_WRITE_SUCCESS_COUNT, 2);
-    SettingsService.put(AppStorageKey.KEY_FIRST_USE_AT, threeDaysAgo);
+    const twoHoursAgo: number = Date.now() - 2 * 60 * 60 * 1000;
+    SettingsService.put(AppStorageKey.KEY_WRITE_SUCCESS_COUNT, 1);
+    SettingsService.put(AppStorageKey.KEY_FIRST_USE_AT, twoHoursAgo);
     SettingsService.put(AppStorageKey.KEY_LAST_WRITE_FAIL_AT, 0);
     SettingsService.put(AppStorageKey.KEY_RATING_NEXT_ASK_AT, 0);
+    SettingsService.put(AppStorageKey.KEY_RATING_ASK_COUNT, 0);
   }
 
   private static getNumber(key: string, fallback: number): number {

@@ -56,8 +56,12 @@ export class WriteSpec {
 
   /** 2900099 在这么短的时间内就回来，说明是本机协议栈直接拒绝，没有走到耳机 */
   static readonly FAST_REJECT_MS: number = 150;
-  /** 连续这么多次「秒拒」就判定串口卡死，不再耗满建链预算 */
+  /** 连续这么多次「秒拒」触发突发判定（干净链路先退避一拍再试，非干净链路直接判卡死） */
   static readonly FAST_REJECT_LIMIT: number = 4;
+  /** 无挂起（open=[] pending=0）突发快拒后，在预算内做一次退避等待的时长 */
+  static readonly FAST_REJECT_BACKOFF_MS: number = 2500;
+  /** 剩余预算至少这么长才做退避等待（确保退避后仍有余量跑完第二批试探，并避开 8 秒回滚预算） */
+  static readonly FAST_REJECT_BACKOFF_MIN_BUDGET_MS: number = 5000;
 
   /**
    * sppConnect 超时没回调后，最多等它多久迟到回调，期间不发新的连接请求。

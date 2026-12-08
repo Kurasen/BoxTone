@@ -4,6 +4,12 @@ import { MbbProtocol } from '../main/ets/services/bluetooth/MbbProtocol';
 import { AckTimeoutError, CancelledError, ToneError, ToneErrorReason } from '../main/ets/services/bluetooth/ToneTypes';
 import { PacketInbox } from '../main/ets/services/write/PacketInbox';
 import {
+  BurstAction,
+  FastRejectContext,
+  FastRejectOutcome,
+  FastRejectPolicy
+} from '../main/ets/services/write/FastRejectPolicy';
+import {
   ConnectTicket,
   GATE_BUSY_TAG,
   GATE_HUNG_TAG,
@@ -130,6 +136,10 @@ class FakeEarbud implements UploadPort {
     return this.clock;
   }
 
+  protected pushCustom(packet: Uint8Array): void {
+    this.queue.push(packet);
+  }
+
   private pushWindow(): void {
     this.queue.push(reply(0x09, 0x03, [
       MbbProtocol.field(1, ByteUtils.be32(this.windowOffset)),
@@ -153,6 +163,100 @@ function fastTiming(): UploadTiming {
   return timing;
 }
 
+/** 确定性 PRNG（Mulberry32） */
+class GateRng {
+  private state: number;
+
+  constructor(seed: number) {
+    this.state = seed >>> 0;
+  }
+
+  next(): number {
+    this.state = (this.state + 0x6D2B79F5) | 0;
+    let t: number = Math.imul(this.state ^ (this.state >>> 15), 1 | this.state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return (t ^ (t >>> 14)) >>> 0;
+  }
+
+  between(min: number, max: number): number {
+    return min + (this.next() % (max - min + 1));
+  }
+}
+
+/** 可编程假耳机：支持模拟首窗丢帧重传（位图 0xFE 补发第 0 帧） */
+class ProgrammableEarbud extends FakeEarbud {
+  private readonly dropFirstFrame: boolean;
+  private droppedOnce: boolean = false;
+
+  constructor(ending: string, chunk: number, dropFirstFrame: boolean) {
+    super(ending);
+    this.chunk = chunk;
+    this.dropFirstFrame = dropFirstFrame;
+  }
+
+  sendWindow(payloads: Uint8Array[]): Promise<void> {
+    if (this.dropFirstFrame && !this.droppedOnce && payloads.length > 1) {
+      this.droppedOnce = true;
+      for (let i = 1; i < payloads.length; i++) {
+        this.receivedBytes += payloads[i].length - 8;
+      }
+      this.windows++;
+      // 请求当前窗口补发第 0 帧（offset 不推进，位图 0xFE 表示仅 bit 0 缺失）
+      this.pushRetxFirstFrame(this.windowOffset);
+      return Promise.resolve();
+    }
+    return super.sendWindow(payloads);
+  }
+
+  private pushRetxFirstFrame(offset: number): void {
+    this.pushCustom(reply(0x09, 0x03, [
+      MbbProtocol.field(1, ByteUtils.be32(offset)),
+      MbbProtocol.field(3, new Uint8Array([0xFE]))
+    ]));
+  }
+}
+
+/** 脚本化响应端口：用于测试异常固件回包序列 */
+class ScriptedPort implements UploadPort {
+  clock: number = 0;
+  private readonly replies: Uint8Array[];
+
+  constructor(replies: Uint8Array[]) {
+    this.replies = replies;
+  }
+
+  send(_payload: Uint8Array): Promise<void> {
+    return Promise.resolve();
+  }
+
+  sendWindow(_payloads: Uint8Array[]): Promise<void> {
+    return Promise.resolve();
+  }
+
+  chunkHint(_chunkSize: number): void {
+  }
+
+  next(timeoutMs: number): Promise<Uint8Array> {
+    const item: Uint8Array | undefined = this.replies.shift();
+    if (item !== undefined) {
+      return Promise.resolve(item);
+    }
+    this.clock += timeoutMs;
+    return Promise.reject(new AckTimeoutError());
+  }
+
+  preselect(): Promise<boolean> {
+    return Promise.resolve(true);
+  }
+
+  idle(_suppressAudio: boolean): Promise<void> {
+    return Promise.resolve();
+  }
+
+  now(): number {
+    return this.clock;
+  }
+}
 /** 约 2.5 秒的音效（83500 字节），覆盖多窗 */
 function samplePcm(): Uint8Array {
   return new Uint8Array(83500);
@@ -264,6 +368,62 @@ export default function writeEngineTest() {
       expect(earbud.receivedBytes).assertEqual(0);
       done();
     });
+
+    it('ignores_premature_flush_100_when_total_lt_package', 0, async (done: Function) => {
+      // 回归反例：异常固件上报 09 05 total=100 done=100（< 包长）后立即发 09 06，绝不能判定数据已全收并确认成功
+      const replies: Uint8Array[] = [
+        reply(0x09, 0x01, [MbbProtocol.field(127, ByteUtils.be32(100000))]),
+        reply(0x09, 0x02, [MbbProtocol.field(3, ByteUtils.be16(969))]),
+        reply(0x09, 0x05, [MbbProtocol.field(1, ByteUtils.be32(100)), MbbProtocol.field(2, ByteUtils.be32(100))]),
+        new Uint8Array([0x09, 0x06])
+      ];
+      const port: ScriptedPort = new ScriptedPort(replies);
+      const result: RunResult = new RunResult();
+      const uploader: ToneUploader = new ToneUploader(port, fastTiming(), (_l: string): void => {},
+        (r: number, _s: string): void => {
+          result.ratios.push(r);
+        }, FAKE_BUILDER);
+      try {
+        result.report = await uploader.run(new Uint8Array(1000), 2);
+      } catch (e) {
+        result.error = e as ToneError;
+      }
+      // 绝不能把未收完的数据当成 flushConfirmed=true 返回；应继续等擦写直到超时
+      expect(result.report === null).assertTrue();
+      expect(result.error !== null && result.error.reason === ToneErrorReason.FLUSH_TIMEOUT).assertTrue();
+      done();
+    });
+
+    it('prop_upload_monotonic_progress_across_sizes', 0, async (done: Function) => {
+      const rng: GateRng = new GateRng(0x90010007);
+      const sizes: number[] = [200, 960, 4096, 15000, 50000, 93520];
+      for (let i = 0; i < sizes.length; i++) {
+        const len: number = sizes[i];
+        const ending: string = (i % 2 === 0) ? Ending.CONFIRMED : Ending.SILENT;
+        const dropFrame: boolean = (i % 2 === 1);
+        const earbud: ProgrammableEarbud = new ProgrammableEarbud(ending, 960, dropFrame);
+        const result: RunResult = new RunResult();
+        const uploader: ToneUploader = makeUploader(earbud, result);
+        try {
+          result.report = await uploader.run(new Uint8Array(len), 2);
+        } catch (e) {
+          result.error = e as ToneError;
+        }
+        expect(result.error === null).assertTrue();
+        expect(result.report !== null && result.report.receivedAll).assertTrue();
+        expect(monotonic(result.ratios)).assertTrue();
+        for (let r = 0; r < result.ratios.length; r++) {
+          expect(result.ratios[r] >= 0 && result.ratios[r] <= 1).assertTrue();
+        }
+        expect(earbud.receivedBytes).assertEqual(len + 4);
+        const expectedFrames: number = Math.ceil((len + 4) / 960) + (dropFrame && len + 4 > 960 ? 1 : 0);
+        if (result.report !== null) {
+          expect(result.report.framesSent).assertEqual(expectedFrames);
+        }
+        expect(rng.between(0, 1) >= 0).assertTrue();
+      }
+      done();
+    });
   });
 
   describe('PacketInbox', () => {
@@ -310,6 +470,36 @@ export default function writeEngineTest() {
         timedOut = error instanceof AckTimeoutError;
       }
       expect(timedOut).assertTrue();
+      done();
+    });
+
+    it('prop_inbox_preserves_unmatched_order_and_wakes_fifo', 0, async (done: Function) => {
+      const rng: GateRng = new GateRng(0x1AB00008);
+      for (let round = 0; round < 30; round++) {
+        const inbox: PacketInbox = new PacketInbox();
+        const unmatched: number[] = [];
+        const expectedA: number[] = [];
+        const ops: number = 20;
+        for (let step = 0; step < ops; step++) {
+          const kind: number = rng.between(0, 2);
+          const id: number = step + 1;
+          if (kind === 0) {
+            inbox.push(new Uint8Array([0x0A, id]));
+            expectedA.push(id);
+          } else {
+            inbox.push(new Uint8Array([0x0B, id]));
+            unmatched.push(id);
+          }
+        }
+        for (let k = 0; k < expectedA.length; k++) {
+          const pkt: Uint8Array = await inbox.wait((p: Uint8Array): boolean => p[0] === 0x0A, 100);
+          expect(pkt[1]).assertEqual(expectedA[k]);
+        }
+        for (let k = 0; k < unmatched.length; k++) {
+          const pkt: Uint8Array = await inbox.wait((p: Uint8Array): boolean => p[0] === 0x0B, 100);
+          expect(pkt[1]).assertEqual(unmatched[k]);
+        }
+      }
       done();
     });
   });
@@ -479,6 +669,151 @@ export default function writeEngineTest() {
       expect(gate.onLate(second.seq, true)).assertTrue();
       expect(gate.isHung()).assertFalse();
       expect(gate.pendingCount()).assertEqual(0);
+    });
+
+    it('ignores_stale_onSettled_for_non_inflight_seq', 0, () => {
+      // 回归模型检测反例：陈旧请求的 onSettled 不得清掉 hungOpen 或撤掉新请求的探针
+      const gate: SppConnectGate = new SppConnectGate();
+      const s1: ConnectTicket = gate.acquire();
+      gate.onTimeout(s1.seq, false);
+      gate.armProbe();
+      expect(gate.isHung()).assertTrue();
+      expect(gate.isProbeArmed()).assertTrue();
+
+      gate.onSettled(s1.seq, true, false);
+      expect(gate.isHung()).assertTrue();
+      expect(gate.isProbeArmed()).assertTrue();
+
+      gate.onSettled(s1.seq, false, true);
+      expect(gate.isProbeArmed()).assertTrue();
+      expect(gate.wasFastRejected()).assertFalse();
+    });
+
+    it('prop_spp_gate_random_schedules_preserve_invariants', 0, () => {
+      const rng: GateRng = new GateRng(0x5BB6A7E9);
+      for (let trial = 0; trial < 120; trial++) {
+        const gate: SppConnectGate = new SppConnectGate();
+        let activeSeq: number = 0;
+        const timedOut: number[] = [];
+        for (let step = 0; step < 30; step++) {
+          const op: number = rng.between(0, 5);
+          if (op === 0) {
+            const wasInFlight: boolean = gate.isInFlight();
+            const blockedHung: boolean = gate.isHung() && !gate.isProbeArmed();
+            try {
+              const t: ConnectTicket = gate.acquire();
+              expect(wasInFlight).assertFalse();
+              expect(blockedHung).assertFalse();
+              activeSeq = t.seq;
+            } catch (e) {
+              expect(wasInFlight || blockedHung).assertTrue();
+            }
+          } else if (op === 1 && activeSeq > 0) {
+            const ok: boolean = rng.between(0, 2) === 0;
+            const fast: boolean = !ok && rng.between(0, 1) === 1;
+            gate.onSettled(activeSeq, ok, fast);
+            activeSeq = 0;
+          } else if (op === 2 && activeSeq > 0) {
+            gate.onTimeout(activeSeq, rng.between(0, 1) === 1);
+            timedOut.push(activeSeq);
+            activeSeq = 0;
+          } else if (op === 3 && timedOut.length > 0) {
+            const idx: number = rng.between(0, timedOut.length - 1);
+            const lateSeq: number = timedOut.splice(idx, 1)[0];
+            gate.onLate(lateSeq, rng.between(0, 1) === 1);
+          } else if (op === 4) {
+            gate.armProbe();
+          } else if (op === 5) {
+            // 故意混入陈旧 seq 的 onSettled，验证不变量不被破坏
+            const staleSeq: number = rng.between(1, 5);
+            if (staleSeq !== activeSeq) {
+              gate.onSettled(staleSeq, rng.between(0, 1) === 1, rng.between(0, 1) === 1);
+            }
+          }
+          expect(gate.pendingCount()).assertEqual(timedOut.length);
+          expect(gate.isInFlight()).assertEqual(activeSeq > 0);
+          if (gate.isProbeArmed()) {
+            expect(gate.isHung()).assertTrue();
+          }
+        }
+      }
+    });
+
+    it('clean_first_fast_reject_backoffs_and_recovers_or_stays_transient', 0, () => {
+      const policy: FastRejectPolicy = new FastRejectPolicy();
+      const clean: FastRejectContext = new FastRejectContext(false, 0, 0, false, false);
+      expect(policy.evaluateBurst(3, 4, false, 11000, 5000, clean)).assertEqual(BurstAction.CONTINUE);
+      expect(policy.evaluateBurst(4, 4, false, 11000, 5000, clean)).assertEqual(BurstAction.BACKOFF);
+      // 已退避过或剩余预算不足（如 8s 回滚预算）：不再退避
+      expect(policy.evaluateBurst(4, 4, true, 8000, 5000, clean)).assertEqual(BurstAction.FAIL);
+      expect(policy.evaluateBurst(4, 4, false, 4000, 5000, clean)).assertEqual(BurstAction.FAIL);
+
+      // 首次干净快拒归为可重试 TRANSIENT；连续第 2 次仍快拒则升级 WEDGED
+      expect(policy.recordFailure(clean, 10000)).assertEqual(FastRejectOutcome.TRANSIENT);
+      expect(policy.streakCount()).assertEqual(1);
+      expect(policy.recordFailure(clean, 25000)).assertEqual(FastRejectOutcome.WEDGED);
+
+      // 一旦建链成功，计数清零并返回距首轮暂拒的恢复时长
+      const recoveredMs: number = policy.recordSuccess(33223);
+      expect(recoveredMs).assertEqual(23223);
+      expect(policy.streakCount()).assertEqual(0);
+      expect(policy.recordSuccess(35000)).assertEqual(-1);
+    });
+
+    it('dirty_stack_fast_reject_never_backoffs_and_escalates_immediately', 0, () => {
+      const scenarios: FastRejectContext[] = [
+        new FastRejectContext(true, 1, 0, false, false),
+        new FastRejectContext(false, 1, 0, false, false),
+        new FastRejectContext(false, 0, 1, false, false),
+        new FastRejectContext(false, 0, 0, true, false),
+        new FastRejectContext(false, 0, 0, false, true)
+      ];
+      for (let i = 0; i < scenarios.length; i++) {
+        const policy: FastRejectPolicy = new FastRejectPolicy();
+        const ctx: FastRejectContext = scenarios[i];
+        expect(policy.isCleanStack(ctx)).assertFalse();
+        expect(policy.evaluateBurst(4, 4, false, 11000, 5000, ctx)).assertEqual(BurstAction.FAIL);
+        expect(policy.recordFailure(ctx, 1000)).assertEqual(FastRejectOutcome.WEDGED);
+      }
+    });
+
+    it('prop_fast_reject_policy_preserves_escalation_and_recovery_invariants', 0, () => {
+      const rng: GateRng = new GateRng(0xA17C93E1);
+      for (let trial = 0; trial < 80; trial++) {
+        const policy: FastRejectPolicy = new FastRejectPolicy();
+        let clock: number = 100000;
+        let expectedStreak: number = 0;
+        for (let step = 0; step < 20; step++) {
+          clock += rng.between(100, 30000);
+          if (rng.between(0, 3) === 0) {
+            const ms: number = policy.recordSuccess(clock);
+            expect(expectedStreak > 0 ? ms >= 0 : ms === -1).assertTrue();
+            expectedStreak = 0;
+            expect(policy.streakCount()).assertEqual(0);
+            expect(policy.transientSince()).assertEqual(0);
+          } else {
+            const ctx: FastRejectContext = new FastRejectContext(
+              rng.between(0, 4) === 0,
+              rng.between(0, 1),
+              rng.between(0, 1),
+              rng.between(0, 4) === 0,
+              rng.between(0, 4) === 0
+            );
+            const clean: boolean = policy.isCleanStack(ctx);
+            const used: boolean = rng.between(0, 1) === 1;
+            const budget: number = rng.between(1000, 14000);
+            const burstAct: string = policy.evaluateBurst(4, 4, used, budget, 5000, ctx);
+            expect(burstAct).assertEqual((clean && !used && budget >= 5000) ? BurstAction.BACKOFF : BurstAction.FAIL);
+            const outcome: string = policy.recordFailure(ctx, clock);
+            if (clean && expectedStreak === 0) {
+              expect(outcome).assertEqual(FastRejectOutcome.TRANSIENT);
+              expectedStreak = 1;
+            } else {
+              expect(outcome).assertEqual(FastRejectOutcome.WEDGED);
+            }
+          }
+        }
+      }
     });
   });
 }

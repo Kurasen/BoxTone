@@ -77,22 +77,33 @@ export function parseWavHeader(buffer: ArrayBuffer): WavParseResult {
 
   const result: WavFormat = emptyFormat();
   let hasFormat: boolean = false;
+  let fmtValidSize: boolean = false;
+  let dataFound: boolean = false;
   let offset: number = 12;
   while (offset + 8 <= buffer.byteLength) {
     const chunkId: string = readFourCC(view, offset);
     const chunkSize: number = view.getUint32(offset + 4, true);
     const body: number = offset + 8;
 
-    if (chunkId === 'fmt ' && body + 16 <= buffer.byteLength) {
-      result.audioFormat = view.getUint16(body, true);
-      result.channels = view.getUint16(body + 2, true);
-      result.sampleRate = view.getUint32(body + 4, true);
-      result.bitsPerSample = view.getUint16(body + 14, true);
-      // WAVE_FORMAT_EXTENSIBLE：真实格式在 SubFormat GUID 前两字节
-      if (result.audioFormat === 0xFFFE && body + 26 <= buffer.byteLength) {
-        result.audioFormat = view.getUint16(body + 24, true);
+    if (chunkId === 'fmt ') {
+      if (chunkSize >= 16 && body + 16 <= buffer.byteLength) {
+        result.audioFormat = view.getUint16(body, true);
+        result.channels = view.getUint16(body + 2, true);
+        result.sampleRate = view.getUint32(body + 4, true);
+        result.bitsPerSample = view.getUint16(body + 14, true);
+        // WAVE_FORMAT_EXTENSIBLE：真实格式在 SubFormat GUID 前两字节
+        if (result.audioFormat === 0xFFFE && chunkSize >= 26 && body + 26 <= buffer.byteLength) {
+          result.audioFormat = view.getUint16(body + 24, true);
+        }
+        hasFormat = true;
+        fmtValidSize = true;
+      } else {
+        hasFormat = true;
+        fmtValidSize = false;
       }
-      hasFormat = true;
+      if (dataFound) {
+        break;
+      }
     } else if (chunkId === 'data') {
       result.dataOffset = body;
       result.dataSize = chunkSize;
@@ -100,12 +111,16 @@ export function parseWavHeader(buffer: ArrayBuffer): WavParseResult {
       if (chunkSize === 0 || chunkSize > remain) {
         result.dataSize = remain;
       }
-      break;
+      dataFound = true;
+      if (hasFormat) {
+        break;
+      }
     }
-    offset = body + chunkSize + (chunkSize % 2);
+    const step: number = chunkSize + (chunkSize % 2);
+    offset = body + step;
   }
 
-  if (!hasFormat) {
+  if (!hasFormat || !fmtValidSize) {
     return parseFail('audio.wavNoFmt', []);
   }
   if (result.channels < 1 || result.channels > 8) {
@@ -119,6 +134,10 @@ export function parseWavHeader(buffer: ArrayBuffer): WavParseResult {
   }
   if (result.audioFormat === 3 && result.bitsPerSample !== 32) {
     return parseFail('audio.float32Only', []);
+  }
+  if (result.audioFormat === 1 && result.bitsPerSample !== 8 && result.bitsPerSample !== 16 &&
+    result.bitsPerSample !== 24 && result.bitsPerSample !== 32) {
+    return parseFail('audio.unsupportedBits', [`${result.bitsPerSample}`]);
   }
 
   const frameBytes: number = result.channels * result.bitsPerSample / 8;
@@ -145,16 +164,24 @@ function decodeFail(errorKey: string, errorArgs: string[]): WavSamplesResult {
 
 /** 把原始 PCM 缓冲转成 [-1, 1] 的 Float32（保持交织顺序） */
 export function decodeWavSamples(buffer: ArrayBuffer, format: WavFormat): WavSamplesResult {
-  const view: DataView = new DataView(buffer);
   const bits: number = format.bitsPerSample;
   const isFloat: boolean = format.audioFormat === 3;
+  if (isFloat && bits !== 32) {
+    return decodeFail('audio.float32Only', []);
+  }
+  if (!isFloat && bits !== 8 && bits !== 16 && bits !== 24 && bits !== 32) {
+    return decodeFail('audio.unsupportedBits', [`${bits}`]);
+  }
+
+  const view: DataView = new DataView(buffer);
   const bytesPerSample: number = bits / 8;
   const sampleCount: number = Math.floor(buffer.byteLength / bytesPerSample);
   const out: Float32Array = new Float32Array(sampleCount);
 
   if (isFloat) {
     for (let i = 0; i < sampleCount; i++) {
-      out[i] = view.getFloat32(i * 4, true);
+      const sample: number = view.getFloat32(i * 4, true);
+      out[i] = Number.isFinite(sample) ? sample : 0;
     }
   } else if (bits === 8) {
     for (let i = 0; i < sampleCount; i++) {
@@ -176,12 +203,10 @@ export function decodeWavSamples(buffer: ArrayBuffer, format: WavFormat): WavSam
       }
       out[i] = value / 8388608;
     }
-  } else if (bits === 32) {
+  } else {
     for (let i = 0; i < sampleCount; i++) {
       out[i] = view.getInt32(i * 4, true) / 2147483648;
     }
-  } else {
-    return decodeFail('audio.unsupportedBits', [`${bits}`]);
   }
 
   const result: WavSamplesResult = {

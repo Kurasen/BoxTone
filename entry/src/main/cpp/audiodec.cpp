@@ -48,17 +48,33 @@ int64_t NowMs()
            std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-/** 同一时间只允许一个导入解码，进度与取消都用这一组全局状态 */
+/** 任务号隔离取消与进度归属：取消后立即启动新任务时，旧任务不会复活或覆盖新任务进度 */
+std::atomic<uint64_t> g_nextTaskId{1};
+std::atomic<uint64_t> g_activeTaskId{0};
+std::atomic<uint64_t> g_cancelledUpToTaskId{0};
 std::atomic<bool> g_decodeActive{false};
-std::atomic<bool> g_cancelRequested{false};
 std::atomic<int64_t> g_decodedSamples{0};
 std::atomic<int64_t> g_targetSamples{0};
 std::atomic<int64_t> g_decodeStartedAt{0};
 
-/** 退出时统一清 active，避免任何 return 分支漏掉后进度一直转 */
+bool IsTaskCancelled(uint64_t taskId)
+{
+  return g_cancelledUpToTaskId.load() >= taskId;
+}
+
+void AdvanceCancelledUpTo(uint64_t targetId)
+{
+  uint64_t cur = g_cancelledUpToTaskId.load();
+  while (cur < targetId && !g_cancelledUpToTaskId.compare_exchange_weak(cur, targetId)) {
+  }
+}
+
+/** 退出时按任务号释放 active，避免旧任务退场清掉新任务的活跃标记 */
 struct ProgressGuard {
-  ProgressGuard()
+  uint64_t taskId;
+  explicit ProgressGuard(uint64_t id) : taskId(id)
   {
+    g_activeTaskId = id;
     g_decodeActive = true;
     g_decodedSamples = 0;
     g_targetSamples = 0;
@@ -66,7 +82,9 @@ struct ProgressGuard {
   }
   ~ProgressGuard()
   {
-    g_decodeActive = false;
+    if (g_activeTaskId.load() == taskId) {
+      g_decodeActive = false;
+    }
   }
 };
 
@@ -248,10 +266,10 @@ bool PickAudioTrack(OH_AVSource *source, uint32_t &trackIndex, std::string &mime
   return false;
 }
 
-DecodeResult DecodeFile(const std::string &path, int32_t maxSeconds)
+DecodeResult DecodeFile(const std::string &path, int32_t maxSeconds, uint64_t taskId)
 {
   DecodeResult result;
-  ProgressGuard progress;
+  ProgressGuard progress(taskId);
   FdGuard fd;
   fd.fd = open(path.c_str(), O_RDONLY);
   if (fd.fd < 0) {
@@ -297,7 +315,7 @@ DecodeResult DecodeFile(const std::string &path, int32_t maxSeconds)
   }
   // 解码输出格式可能到第一帧才确定（AAC 的 SBR 会翻倍采样率），
   // 把「目标采样数」收敛成一件事，变化时统一重算。
-  auto UpdateProgressTarget = [&durationUs](int64_t maxFrames, int32_t rate, int32_t channelCount) {
+  auto UpdateProgressTarget = [&durationUs, taskId](int64_t maxFrames, int32_t rate, int32_t channelCount) {
     int64_t targetFrames = maxFrames;
     if (durationUs > 0 && rate > 0) {
       const int64_t expected = durationUs * rate / 1000000;
@@ -305,7 +323,9 @@ DecodeResult DecodeFile(const std::string &path, int32_t maxSeconds)
         targetFrames = expected;
       }
     }
-    g_targetSamples = targetFrames > 0 && channelCount > 0 ? targetFrames * channelCount : 0;
+    if (g_activeTaskId.load() == taskId) {
+      g_targetSamples = targetFrames > 0 && channelCount > 0 ? targetFrames * channelCount : 0;
+    }
   };
 
   result.stage = "codec";
@@ -402,7 +422,7 @@ DecodeResult DecodeFile(const std::string &path, int32_t maxSeconds)
 
   while (!outputDone) {
     iterations++;
-    if (g_cancelRequested.load()) {
+    if (IsTaskCancelled(taskId)) {
       result.cancelled = true;
       result.ok = false;
       result.stage = "cancelled";
@@ -549,7 +569,9 @@ DecodeResult DecodeFile(const std::string &path, int32_t maxSeconds)
           }
           AppendSamples(addr + offset, size, outFormat, result.samples);
         }
-        g_decodedSamples = static_cast<int64_t>(result.samples.size());
+        if (g_activeTaskId.load() == taskId) {
+          g_decodedSamples = static_cast<int64_t>(result.samples.size());
+        }
       }
       OH_AudioCodec_FreeOutputBuffer(codec.ptr, outputIndex);
       if (static_cast<int64_t>(result.samples.size()) >= maxFrames * channels) {
@@ -644,6 +666,7 @@ struct DecodeTask {
   napi_deferred deferred = nullptr;
   std::string path;
   int32_t maxSeconds = 60;
+  uint64_t taskId = 0;
   DecodeResult result;
 };
 
@@ -654,7 +677,7 @@ void ExecuteDecode(napi_env env, void *data)
     return;
   }
   try {
-    task->result = DecodeFile(task->path, task->maxSeconds);
+    task->result = DecodeFile(task->path, task->maxSeconds, task->taskId);
   } catch (const std::exception &error) {
     task->result.ok = false;
     task->result.error = std::string("解码过程异常：") + error.what();
@@ -707,13 +730,12 @@ napi_value DecodeAudio(napi_env env, napi_callback_info info)
   napi_value promise = nullptr;
   napi_deferred deferred = nullptr;
   napi_create_promise(env, &deferred, &promise);
-  // 上一轮可能被取消过，排新任务时先清掉标志
-  g_cancelRequested = false;
 
   DecodeTask *task = new DecodeTask();
   task->deferred = deferred;
   task->path = std::string(path);
   task->maxSeconds = maxSeconds;
+  task->taskId = g_nextTaskId.fetch_add(1);
 
   napi_value resourceName = nullptr;
   napi_create_string_utf8(env, "decodeAudio", NAPI_AUTO_LENGTH, &resourceName);
@@ -812,10 +834,12 @@ napi_value ProbeAudio(napi_env env, napi_callback_info info)
   return result;
 }
 
-/** 取消当前解码：解码循环在每个迭代检查该标志，通常几十毫秒内退出 */
+/** 取消当前解码：按任务序号隔离，只终止当前及更早的任务，不误伤随后启动的新任务 */
 napi_value CancelDecode(napi_env env, napi_callback_info info)
 {
-  g_cancelRequested = true;
+  const uint64_t active = g_activeTaskId.load();
+  const uint64_t queued = g_nextTaskId.load() - 1;
+  AdvanceCancelledUpTo(active > queued ? active : queued);
   napi_value result = nullptr;
   napi_get_undefined(env, &result);
   return result;

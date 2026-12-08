@@ -50,6 +50,10 @@ export class AudioLink {
   releasedAt: number = 0;
   /** 最近一次 restore() 的结局，见 RestoreOutcome */
   lastRestore: string = RestoreOutcome.NONE;
+  /** 最近一次 release() 耗时与路径摘要，供 release 包诊断日志读取（不含 MAC） */
+  releaseMs: number = -1;
+  releaseAdopted: boolean = false;
+  releaseDenyCode: number = 0;
 
   constructor(address: string, timeline: DeviceTimeline, trace: TraceSink, cancelled: () => boolean) {
     this.address = address;
@@ -122,6 +126,16 @@ export class AudioLink {
     return AudioLink.linked(this.address);
   }
 
+  /** release 构建可读的音频门控摘要（不含地址） */
+  releaseSummary(): string {
+    if (this.releaseMs < 0) {
+      return this.state;
+    }
+    const adoptPart: string = this.releaseAdopted ? ':adopt' : '';
+    const denyPart: string = this.releaseDenyCode !== 0 ? `:deny=${this.releaseDenyCode}` : '';
+    return `${this.state}:${this.releaseMs}ms${adoptPart}${denyPart}`;
+  }
+
   /**
    * 尽力断开音频通道。返回值只表示「音频是否真的断开了」，从不抛错：
    * 断不掉是要直接试串口的理由，不是终止写入的理由。
@@ -135,6 +149,9 @@ export class AudioLink {
       return true;
     }
     const startedAt: number = Date.now();
+    this.releaseMs = -1;
+    this.releaseAdopted = false;
+    this.releaseDenyCode = 0;
     let accepted: boolean = false;
     try {
       await connection.disconnectAllowedProfiles(this.address);
@@ -142,24 +159,29 @@ export class AudioLink {
       this.trace('AUDIO_LINK_RELEASE_SENT');
     } catch (error) {
       // 2900099：这条音频连接不是本应用发起的。先认领到本应用名下，再断开就能成功
-      this.trace(`AUDIO_RELEASE_DENIED code=${SppErrors.codeOf(error)} ${SppErrors.messageOf(error)}`);
+      const denyCode: number = SppErrors.codeOf(error);
+      this.releaseDenyCode = denyCode;
+      this.trace(`AUDIO_RELEASE_DENIED code=${denyCode} ${SppErrors.messageOf(error)}`);
       try {
         await connection.connectAllowedProfiles(this.address);
+        this.releaseAdopted = true;
         this.trace('AUDIO_ADOPT_OK 已把音频连接认领到本应用');
         await sleep(250);
         await connection.disconnectAllowedProfiles(this.address);
         accepted = true;
         this.trace('AUDIO_LINK_RELEASE_SENT adopt=true');
       } catch (adoptError) {
-        this.trace(`AUDIO_ADOPT_FAIL code=${SppErrors.codeOf(adoptError)} ${SppErrors.messageOf(adoptError)}`);
+        this.releaseDenyCode = SppErrors.codeOf(adoptError);
+        this.trace(`AUDIO_ADOPT_FAIL code=${this.releaseDenyCode} ${SppErrors.messageOf(adoptError)}`);
       }
     }
     const dropped: boolean = accepted ? await this.waitDrop(MbbSpec.AUDIO_DROP_WAIT_MS) : false;
+    this.releaseMs = Date.now() - startedAt;
     if (dropped) {
       this.state = AudioGateState.RELEASED;
       this.releasedAt = Date.now();
       this.timeline.releaseHint = true;
-      this.trace(`AUDIO_LINK_RELEASED ms=${Date.now() - startedAt} ` +
+      this.trace(`AUDIO_LINK_RELEASED ms=${this.releaseMs} ` +
         `a2dp=${AudioLink.a2dpStateOf(this.address)} hfp=${AudioLink.hfpStateOf(this.address)}`);
       // profile 断开不等于 ACL 已拆完：等 1 秒再发第一枪（MbbSpec.AUDIO_SETTLE_MS）。
       // 2026-11-26 试过 2 秒：第一枪照样被拒，只是整体慢了 1 秒，见 docs/write-engine.md 第 7 节
